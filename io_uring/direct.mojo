@@ -134,7 +134,20 @@ struct DirectFile(Movable):
         return self._fd.fd()
 
 
-struct AlignedBuffer(Movable, Sized):
+trait IoBuffer(Deinitable, Movable):
+    """Owned memory that a queue can hold while the kernel uses it.
+
+    Moving a value must not move the bytes that span returns, and nothing else
+    may access them while the queue holds it. The compiler can't check either.
+    Memory on the heap or from mmap qualifies. An inline array doesn't.
+    """
+
+    def span[o: Origin, //](ref[o] self) -> Span[UInt8, o]:
+        """Borrow the memory."""
+        ...
+
+
+struct AlignedBuffer(IoBuffer, Sized):
     """Owned, reusable memory with a chosen alignment."""
 
     var _storage: List[UInt8]
