@@ -2,6 +2,7 @@
 
 from std.sys import align_of, size_of
 from std.testing import assert_equal
+from io_uring.linux_raw.general import statx
 from io_uring.mm import Region
 from io_uring.mojix.io_uring import (
     Cqe,
@@ -24,8 +25,16 @@ def main() raises:
     comptime assert align_of[Sqe[SQE64]]() == 8
     comptime assert align_of[Cqe[CQE16]]() == 8
 
+    comptime assert size_of[statx]() == 256
+
+    var info = statx()
+    var start = Int(Pointer(to=info))
+    assert_equal(Int(Pointer(to=info.stx_ino)) - start, 32)
+    assert_equal(Int(Pointer(to=info.stx_dio_mem_align)) - start, 152)
+    assert_equal(Int(Pointer(to=info.stx_dio_offset_align)) - start, 156)
+
     var params = IoUringParams()
-    var start = Int(Pointer(to=params))
+    start = Int(Pointer(to=params))
     assert_equal(Int(Pointer(to=params.sq_off)) - start, 40)
     assert_equal(Int(Pointer(to=params.cq_off)) - start, 80)
 

@@ -1,6 +1,7 @@
 """Synchronous exact reads on a borrowed file, independent of its cursor."""
 
 from std.io.file import FileHandle
+from std.memory import unsafe_memcpy
 from std.os import abort
 
 from .linux_raw.general import __NR_pread64
@@ -13,40 +14,18 @@ from .mojix.io_uring import (
     _io_uring_enter_result,
 )
 from .cq import CqPtr
+from .direct import _BOUNCE, AlignedBuffer, DirectFile
+from .file_range import FileRange
 from .op import Read
 from .qp import IoUring
-
-
-@fieldwise_init
-struct FileRange(TrivialRegisterPassable):
-    """A byte offset from the start of a file and a byte count."""
-
-    var offset: Int
-    var length: Int
-
-    def _error(self, reason: String) -> Error:
-        return Error(
-            t"read at offset {self.offset}, length {self.length}: {reason}"
-        )
-
-    @staticmethod
-    def total_bytes(requests: Span[FileRange, _]) raises -> Int:
-        """Validate every file range and return their checked length sum."""
-        var total = 0
-        for request in requests:
-            if request.offset < 0 or request.length < 0:
-                raise request._error("negative offset or length")
-            if request.length > Int.max - request.offset:
-                raise request._error("end offset overflows Int")
-            if request.length > Int.max - total:
-                raise request._error("total batch length overflows Int")
-            total += request.length
-        return total
 
 
 # Bounds both SQ occupancy and the byte count passed to each kernel operation.
 comptime _DEPTH = 32
 comptime _CHUNK = 1024 * 1024
+# A 970 EVO reads larger pieces at scattered offsets much more slowly, at queue
+# depths from 8 to 32. For buffered reads the best size varied between drives.
+comptime _DIRECT_CHUNK = 512 * 1024
 
 
 comptime _INTERRUPTED = Int(Errno.EINTR.id)
@@ -66,20 +45,6 @@ def _advance(request: FileRange, result: Int, mut done: Int) raises:
             raise request._error(String(t"errno {-result}"))
 
 
-def _pread_exact(
-    fd: Fd[_], request: FileRange, dst: MutPointer[UInt8, _]
-) raises:
-    var done = 0
-    while done < request.length:
-        var result = syscall[__NR_pread64, Int](
-            fd.unsafe_fd(),
-            dst.unsafe_offset(done),
-            min(request.length - done, _CHUNK),
-            Int64(request.offset + done),
-        )
-        _advance(request, result, done)
-
-
 comptime _Address = MutPointer[c_void, MutUntrackedOrigin]
 
 
@@ -92,6 +57,8 @@ struct _Slot(Copyable, Defaultable):
     """Position within the range of the next byte to read."""
     var end: Int
     """Position within the range where the piece ends."""
+    var bounced: Bool
+    """Whether the piece is read into the slot's block and then copied."""
     var dest: _Address
     """Destination of the range's first byte."""
     var result: Int
@@ -101,6 +68,7 @@ struct _Slot(Copyable, Defaultable):
         self.request = 0
         self.done = 0
         self.end = 0
+        self.bounced = False
         self.dest = _Address.unsafe_dangling()
         self.result = 0
 
@@ -109,6 +77,133 @@ struct _Slot(Copyable, Defaultable):
         if self.request != other.request:
             return self.request < other.request
         return self.done < other.done
+
+
+@fieldwise_init
+struct _Target(TrivialRegisterPassable):
+    """The arguments of one read."""
+
+    var address: _Address
+    var offset: Int
+    var length: Int
+
+
+struct _Alignment[direct: Bool](TrivialRegisterPassable):
+    """What the kernel requires of each read, and how to meet it.
+
+    An ordinary file (`direct=False`) requires nothing, and costs nothing here.
+
+    A piece that is aligned is read in place. Otherwise the aligned blocks
+    around it are read into the slot's part of `bounce`, and copied from there.
+    """
+
+    var offset: Int
+    """Alignment of offsets and lengths, which divides _BOUNCE."""
+    var memory: Int
+    """Alignment of addresses, which divides `offset`."""
+    var bounce: _Address
+    """_BOUNCE aligned bytes per slot, or dangling if every range is aligned."""
+
+    def __init__(out self) where not Self.direct:
+        self.offset = 1
+        self.memory = 1
+        self.bounce = _Address.unsafe_dangling()
+
+    def __init__(
+        out self, offset: Int, memory: Int, bounce: _Address
+    ) where Self.direct:
+        self.offset = offset
+        self.memory = memory
+        self.bounce = bounce
+
+    @inline(.always)
+    def floor(self, position: Int) -> Int:
+        comptime if not Self.direct:
+            return position
+        return position & -self.offset
+
+    @inline(.always)
+    def ceil(self, position: Int) -> Int:
+        comptime if not Self.direct:
+            return position
+        return (position + self.offset - 1) & -self.offset
+
+    @inline(.always)
+    def split(self, mut slot: _Slot, request: FileRange):
+        """Choose the end of the piece that starts at slot.done."""
+        comptime if not Self.direct:
+            slot.end = slot.done + min(_CHUNK, request.length - slot.done)
+            return
+        var start = request.offset + slot.done
+        var stop = request.offset + request.length
+        var address = Int(slot.dest) + slot.done
+        var fits = start == self.floor(start) and not (
+            address & (self.memory - 1)
+        )
+        # Read a small range at once, even if only its end is misaligned.
+        if fits and (stop == self.floor(stop) or stop - start > _BOUNCE):
+            slot.bounced = False
+            stop = min(start + _DIRECT_CHUNK, self.floor(stop))
+        else:
+            slot.bounced = True
+            var block = self.floor(start)
+            if self.ceil(stop) - block > _BOUNCE:
+                var next = self.ceil(start)
+                if next != start and not (
+                    (address + next - start) & (self.memory - 1)
+                ):
+                    # The rest of the range can be read in place.
+                    stop = next
+                else:
+                    stop = block + _BOUNCE
+        slot.end = stop - request.offset
+
+    @inline(.always)
+    def target(self, slot: _Slot, request: FileRange, i: Int) -> _Target:
+        """Return the read that continues slot i's piece.
+
+        After a short read this may start before slot.done, to stay aligned.
+        """
+        var first = self.floor(request.offset + slot.done)
+        var last = self.ceil(request.offset + slot.end)
+        # SAFETY: a piece that isn't bounced starts and ends aligned, so these
+        # bounds stay within it. A bounced one spans at most _BOUNCE bytes.
+        var address = self.bounce.unsafe_offset(i * _BOUNCE) if (
+            Self.direct and slot.bounced
+        ) else slot.dest.unsafe_offset(first - request.offset)
+        return _Target(address, first, last - first)
+
+    @inline(.always)
+    def absorb(self, mut slot: _Slot, request: FileRange, i: Int) -> Bool:
+        """Apply slot.result to the piece. Return False if the read failed."""
+        match slot.result:
+            case count if count > 0:
+                var target = self.target(slot, request, i)
+                if count > target.length:
+                    # Reported by _advance.
+                    slot.result = Int.max
+                    return False
+                var reached = min(
+                    target.offset + count - request.offset, slot.end
+                )
+                if reached <= slot.done:
+                    # Only the end of the file stops a read within a block.
+                    slot.result = 0
+                    return False
+                if Self.direct and slot.bounced:
+                    unsafe_memcpy(
+                        dest=slot.dest.unsafe_offset(slot.done),
+                        src=target.address.unsafe_offset(
+                            request.offset + slot.done - target.offset
+                        ),
+                        count=reached - slot.done,
+                    )
+                slot.done = reached
+                return True
+            case == _INTERRUPTED:
+                return True
+            case _:
+                return False
 
 
 struct _Pieces(Defaultable):
@@ -129,7 +224,11 @@ struct _Pieces(Defaultable):
     def take[
         Dest: def(Int, Int) -> _Address
     ](
-        mut self, mut slot: _Slot, requests: Span[FileRange, _], dest: Dest
+        mut self,
+        mut slot: _Slot,
+        requests: Span[FileRange, _],
+        alignment: _Alignment[_],
+        dest: Dest,
     ) -> Bool:
         """Put the next piece in the slot, or return False if none is left."""
         while (
@@ -144,8 +243,8 @@ struct _Pieces(Defaultable):
         slot.request = self.request
         slot.dest = dest(self.request, self.before)
         slot.done = self.start
-        self.start += min(_CHUNK, requests[self.request].length - self.start)
-        slot.end = self.start
+        alignment.split(slot, requests[self.request])
+        self.start = slot.end
         return True
 
 
@@ -154,14 +253,29 @@ def _enter(ring: IoUring[], pending: UInt32) -> Int64:
     return _io_uring_enter_result(ring.fd, pending, 1, .GETEVENTS, NO_ENTER_ARG)
 
 
-def _pread_many(
-    fd: Fd[_], requests: Span[FileRange, _], dst: MutSpan[UInt8, _]
+def _pread_many[
+    Dest: def(Int, Int) -> _Address
+](
+    fd: Fd[_],
+    requests: Span[FileRange, _],
+    alignment: _Alignment[_],
+    dest: Dest,
 ) raises:
-    var cursor = 0
-    for request in requests:
-        if request.length:
-            _pread_exact(fd, request, dst.unsafe_ptr().unsafe_offset(cursor))
-        cursor += request.length
+    """Read every range with one pread at a time. See _Batch.read."""
+    var pieces = _Pieces()
+    var slot = _Slot()
+    while pieces.take(slot, requests, alignment, dest):
+        var request = requests[slot.request]
+        while slot.done < slot.end:
+            var target = alignment.target(slot, request, 0)
+            slot.result = syscall[__NR_pread64, Int](
+                fd.unsafe_fd(),
+                target.address,
+                target.length,
+                Int64(target.offset),
+            )
+            if not alignment.absorb(slot, request, 0):
+                _advance(request, slot.result, slot.done)
 
 
 struct _Batch[depth: Int](Movable):
@@ -196,13 +310,14 @@ struct _Batch[depth: Int](Movable):
         fd: Fd[_],
         requests: Span[FileRange, _],
         dest: Dest,
+        alignment: _Alignment[_] = _Alignment[False](),
     ) raises:
         """Read every range. The caller has validated them.
 
         dest maps a range's index, and the summed length of the ranges before
         it, to storage that holds the whole range and outlives this call.
         """
-        self._run[enter](ring, fd, requests, dest)
+        self._run[enter](ring, fd, requests, dest, alignment)
         if self._wait_error:
             raise Error(t"io_uring completion wait: errno {-self._wait_error}")
         if case .some(ref slot) = self._failed:
@@ -218,6 +333,7 @@ struct _Batch[depth: Int](Movable):
         fd: Fd[_],
         requests: Span[FileRange, _],
         dest: Dest,
+        alignment: _Alignment[_],
     ):
         """Read until every piece is done, or record why not.
 
@@ -230,9 +346,9 @@ struct _Batch[depth: Int](Movable):
         # Slots whose read is queued or submitted.
         var active = 0
         while active < Self.depth and pieces.take(
-            self._slots[active], requests, dest
+            self._slots[active], requests, alignment, dest
         ):
-            self._queue(ring, fd, requests, active)
+            self._queue(ring, fd, requests, alignment, active)
             active += 1
 
         while active:
@@ -244,12 +360,12 @@ struct _Batch[depth: Int](Movable):
             for cqe in CqPtr(ring._cq):
                 var i = Int(cqe.user_data)
                 self._slots[i].result = Int(cqe.res)
-                if self._settle(i, requests) or (
+                if self._settle(i, requests, alignment) or (
                     not self._failed
                     and not self._wait_error
-                    and pieces.take(self._slots[i], requests, dest)
+                    and pieces.take(self._slots[i], requests, alignment, dest)
                 ):
-                    self._queue(ring, fd, requests, i)
+                    self._queue(ring, fd, requests, alignment, i)
                 else:
                     active -= 1
 
@@ -258,22 +374,25 @@ struct _Batch[depth: Int](Movable):
         mut ring: IoUring[],
         fd: Fd[_],
         requests: Span[FileRange, _],
+        alignment: _Alignment[_],
         i: Int,
     ):
         """Queue a read of what remains of slot i's piece."""
         ref slot = self._slots[i]
+        var target = alignment.target(slot, requests[slot.request], i)
         var sq = ring.sq()
         try:
             # SAFETY: pieces are disjoint and lie within storage that dest
-            # keeps alive. _run returns only once every read has completed.
+            # keeps alive, and each slot has its own bounce block. _run returns
+            # only once every read has completed.
             _ = (
                 Read(
                     sq.__next__(),
                     fd,
-                    slot.dest.unsafe_offset(slot.done),
-                    UInt(slot.end - slot.done),
+                    target.address,
+                    UInt(target.length),
                 )
-                .offset(UInt64(requests[slot.request].offset + slot.done))
+                .offset(UInt64(target.offset))
                 .user_data(UInt64(i))
             )
         except:
@@ -309,18 +428,14 @@ struct _Batch[depth: Int](Movable):
         ring._sq.sync_tail()
         return Int(left)
 
-    def _settle(mut self, i: Int, requests: Span[FileRange, _]) -> Bool:
+    def _settle(
+        mut self, i: Int, requests: Span[FileRange, _], alignment: _Alignment[_]
+    ) -> Bool:
         """Record slot i's result. Return whether to read on in its piece."""
         ref slot = self._slots[i]
-        var length = requests[slot.request].length
-        match slot.result:
-            case count if 0 < count <= length - slot.done:
-                slot.done += count
-            case == _INTERRUPTED:
-                pass
-            case _:
-                self._fail(i)
-                return False
+        if not alignment.absorb(slot, requests[slot.request], i):
+            self._fail(i)
+            return False
         guard slot.done < slot.end and not self._wait_error else:
             return False
         # After a failure, only an earlier piece can change what is raised.
@@ -343,6 +458,8 @@ struct PositionedReader(Movable):
     var _ring: Optional[IoUring[]]
     var _fallback_reason: Optional[String]
     var _batch: _Batch[_DEPTH]
+    var _bounce: Optional[AlignedBuffer]
+    """Blocks for misaligned direct reads, allocated when first needed."""
 
     def __init__(out self, *, allow_fallback: Bool = False) raises:
         """Set up a ring.
@@ -352,6 +469,7 @@ struct PositionedReader(Movable):
                 fallback_reason(). Otherwise that failure raises.
         """
         self._batch = _Batch[_DEPTH]()
+        self._bounce = None
         self._fallback_reason = None
         try:
             self._ring = IoUring[](sq_entries=_DEPTH)
@@ -373,6 +491,7 @@ struct PositionedReader(Movable):
         self._ring = None
         self._fallback_reason = None
         self._batch = _Batch[_DEPTH]()
+        self._bounce = None
 
     def fallback_reason(self) -> Optional[String]:
         """Return the setup error if this reader fell back to pread."""
@@ -401,20 +520,82 @@ struct PositionedReader(Movable):
         partial bytes in dst. Every submitted read has retired on return,
         even on an error, so the caller may immediately reuse its storage.
         """
+        self._read_packed(Fd.borrow(file), requests, dst, _Alignment[False]())
+
+    def read_into_at(
+        mut self, file: DirectFile, offset: Int, dst: MutSpan[UInt8, _]
+    ) raises:
+        """Fill the entire destination, bypassing the page cache if possible."""
+        var requests: Array[FileRange, 1] = [FileRange(offset, len(dst))]
+        self.read_many_into_at(file, Span(requests), dst)
+
+    def read_many_into_at(
+        mut self,
+        file: DirectFile,
+        requests: Span[FileRange, _],
+        dst: MutSpan[UInt8, _],
+    ) raises:
+        """Concatenate exact direct reads into an equally sized span.
+
+        This behaves like the overload for an ordinary file. Ranges that don't
+        satisfy file.is_aligned are copied through a buffer that this reader
+        allocates when first needed and keeps, of up to 4 MiB.
+        """
+        var total = FileRange.total_bytes(requests)
+        var address = Int(dst.unsafe_ptr())
+        var aligned = True
+        for request in requests:
+            if request.offset + request.length > Int.max - _BOUNCE:
+                raise request._error("end offset overflows Int")
+            if request.length and not file._is_aligned(request, address):
+                aligned = False
+            address += request.length
+        var alignment = _Alignment[True](
+            file.offset_alignment(),
+            file.memory_alignment(),
+            _Address.unsafe_dangling(),
+        )
+        if not aligned and total == len(dst):
+            alignment.bounce = self._bounce_blocks(file.memory_alignment())
+        self._read_packed(file._borrow(), requests, dst, alignment)
+
+    def _bounce_blocks(mut self, alignment: Int) raises -> _Address:
+        """Return _BOUNCE aligned bytes for each read that can be in flight."""
+        var length = _BOUNCE * (_DEPTH if self._ring else 1)
+        var usable = False
+        if case .some(ref buffer) = self._bounce:
+            var address = Int(buffer.span().unsafe_ptr())
+            usable = address & (alignment - 1) == 0
+        if not usable:
+            self._bounce = AlignedBuffer(length, alignment=max(alignment, 4096))
+        guard case .some(ref buffer) = self._bounce else:
+            abort("unreachable")
+        # SAFETY: the reader owns the blocks, and replaces them only here, when
+        # no read is in flight.
+        return (
+            buffer.span().unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        )
+
+    def _read_packed(
+        mut self,
+        fd: Fd[_],
+        requests: Span[FileRange, _],
+        dst: MutSpan[UInt8, _],
+        alignment: _Alignment[_],
+    ) raises:
         if FileRange.total_bytes(requests) != len(dst):
             raise Error("Destination length differs from total batch length")
         guard len(dst) else:
-            return
-        var fd = Fd.borrow(file)
-        guard case .some(ref ring) = self._ring else:
-            _pread_many(fd, requests, dst)
             return
         var base = dst.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
 
         def packed(index: Int, before: Int) {imm base} -> _Address:
             return base.unsafe_offset(before)
 
-        self._batch.read(ring, fd, requests, packed)
+        if case .some(ref ring) = self._ring:
+            self._batch.read(ring, fd, requests, packed, alignment)
+        else:
+            _pread_many(fd, requests, alignment, packed)
 
     def read_exact_at(
         mut self, file: FileHandle, offset: Int, length: Int
@@ -443,18 +624,17 @@ struct PositionedReader(Movable):
             length=len(requests), fill_with=allocate
         )
         var fd = Fd.borrow(file)
+
+        def separate(index: Int, before: Int) {imm buffers} -> _Address:
+            return (
+                buffers[index]
+                .unsafe_ptr()
+                .unsafe_mut_cast[True]()
+                .unsafe_origin_cast[MutUntrackedOrigin]()
+            )
+
         if case .some(ref ring) = self._ring:
-
-            def separate(index: Int, before: Int) {imm buffers} -> _Address:
-                return (
-                    buffers[index]
-                    .unsafe_ptr()
-                    .unsafe_mut_cast[True]()
-                    .unsafe_origin_cast[MutUntrackedOrigin]()
-                )
-
             self._batch.read(ring, fd, requests, separate)
         else:
-            for i in range(len(requests)):
-                _pread_exact(fd, requests[i], buffers[i].unsafe_ptr())
+            _pread_many(fd, requests, _Alignment[False](), separate)
         return buffers^

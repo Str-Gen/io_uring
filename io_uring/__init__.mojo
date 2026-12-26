@@ -4,4 +4,6 @@ from .params import Params
 from .ty import WaitArg
 from .mojix.fd import Fd
 from .mojix.io_uring import SQE64, SQE128, CQE16, CQE32
-from .positioned import FileRange, PositionedReader
+from .direct import AlignedBuffer, DirectFile
+from .file_range import FileRange
+from .positioned import PositionedReader

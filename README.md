@@ -111,10 +111,60 @@ the reader is created. A read that fails later always raises.
 
 ### How reads are split
 
-The reader splits ranges into pieces of at most 1 MiB and keeps up to 32 in
-flight, taking the next pieces as others finish. One large range is therefore
-read in parallel, and there's no need to split it yourself. `pread64` reads one
-piece at a time.
+The reader splits ranges into pieces of at most 1 MiB, or 512 KiB for a
+`DirectFile`, and keeps up to 32 in flight, taking the next pieces as others
+finish. One large range is therefore read in parallel, and there's no need to
+split it yourself. `pread64` reads one piece at a time.
+
+### Bypass the page cache
+
+`DirectFile` opens a file with `O_DIRECT`, so reads go from the drive to your
+memory without passing through the page cache:
+
+```mojo
+from io_uring import AlignedBuffer, DirectFile, PositionedReader
+
+var file = DirectFile("data.bin")
+var reader = PositionedReader()
+var buffer = AlignedBuffer(1024 * 1024, alignment=file.memory_alignment())
+reader.read_into_at(file, 0, buffer.span())
+```
+
+Use it for data you read once, or cache yourself, and for files much larger than
+memory. For files you read repeatedly, the page cache is usually faster. Measure
+on your own drive, since the gain ranges from none to almost 4x:
+
+| Cold random reads, MiB/s | 4 KiB | 64 KiB | 1 MiB |
+| --- | --- | --- | --- |
+| NVMe 970 EVO, encrypted btrfs: buffered | 597 | 2036 | 1761 |
+| direct | 742 | 1911 | 3349 |
+| SATA 870 EVO, encrypted btrfs: buffered | 253 | 493 | 536 |
+| direct | 253 | 497 | 539 |
+| NVMe 9100 PRO, ext4: buffered | 984 | 2358 | 3364 |
+| direct | 1757 | 8543 | 8919 |
+
+These are medians of five batches from [bench/direct.mojo](bench/direct.mojo).
+Buffered reads of cached data reached 5200 to 8800 MiB/s, which only the ext4
+drive could beat, from 64 KiB up.
+
+`read_into_at` and `read_many_into_at` accept a `DirectFile`, and still read
+every byte or raise. Direct I/O needs aligned offsets, lengths and memory:
+
+- **Aligned ranges** are read straight into your memory. `file.is_aligned(range,
+  span)` tells you whether a range is. `AlignedBuffer` provides the memory.
+- **Other ranges** work too. The reader reads the aligned blocks around them and
+  copies the bytes you asked for. It keeps up to 4 MiB of memory for this,
+  allocated when first needed.
+- **The alignment** comes from the kernel (`file.offset_alignment()` and
+  `file.memory_alignment()`). If the kernel or filesystem doesn't report it, as
+  on btrfs, it's the page size, and at least 4096.
+
+`DirectFile` raises if the file doesn't support `O_DIRECT`, and never opens it
+normally instead. The filesystem can still use the page cache for some reads.
+btrfs does so for compressed files, and for reads into memory that was never
+written to. `AlignedBuffer` writes its memory once to avoid the latter.
+
+[examples/direct_read.mojo](examples/direct_read.mojo) is a complete program.
 
 ## Use a ring directly
 
@@ -217,6 +267,7 @@ byte count that fits it.
 | Rings, with a single shared mapping | 5.4 |
 | `Read`, `Write`, `Send`, `Recv`, `PositionedReader` | 5.6 |
 | Waiting with a timeout (`WaitArg`) | 5.11 |
+| Alignment reported to `DirectFile` | 6.1 |
 | Skipping completions for successful operations | 5.17 |
 | Provided buffer rings, `SQE128` and `CQE32` | 5.19 |
 | `SendZc` | 6.0 |
@@ -238,13 +289,15 @@ pixi run -e packaging conda-build
 
 The tests submit real kernel operations and need Linux 6.6 for full coverage. On
 an older kernel they print `SKIPPED` for each feature it lacks.
+Filesystems differ in the direct reads they reject, so `test_direct.mojo` uses
+the working directory, or `IO_URING_TEST_DIR` if set. ext4 checks the most.
 `test` also runs the examples, and `test-package` checks the built package.
 `conda-build` builds and tests a conda package from
 [conda.recipe](conda.recipe/recipe.yaml) for Linux x86-64.
 
 | Package | Contents |
 | --- | --- |
-| `io_uring` | Rings, operations and `PositionedReader` |
+| `io_uring` | Rings, operations, `PositionedReader` and `DirectFile` |
 | `io_uring.mojix` | Typed wrappers for system calls, descriptors and sockets |
 | `io_uring.linux_raw` | Linux constants, structures and raw system calls |
 
