@@ -1,14 +1,15 @@
 # io_uring
 
 Linux [`io_uring`](https://man7.org/linux/man-pages/man7/io_uring.7.html) for
-Mojo. The library has three entry points:
+Mojo. Start with the entry point that fits:
 
 - **`PositionedReader`** reads exact byte ranges from a file, many at a time.
   Start here if you want bytes from a file.
 - **`ReadQueue`** reads ranges in the background while your program computes,
   from any number of files. Use it to build a loader or a read-ahead.
+- **`PositionedWriter`** and **`WriteQueue`** are their counterparts for writing.
 - **`IoUring`** is a thin, typed layer over the kernel's submission and
-  completion queues. Use it for sockets, writes, or control over batching.
+  completion queues. Use it for sockets, or control over batching.
 
 This is a fork of [dmitry-salin/io_uring](https://github.com/dmitry-salin/io_uring).
 
@@ -115,7 +116,8 @@ the reader is created. A read that fails later always raises.
 
 The reader splits ranges into pieces of at most 1 MiB, or 512 KiB for a
 `DirectFile`, and keeps up to 32 in flight, taking the next pieces as others
-finish. One large range is therefore read in parallel, and there's no need to
+finish. `PositionedReader(depth=128)` keeps more, which fast drives need to reach
+their peak with small direct reads. One large range is therefore read in parallel, and there's no need to
 split it yourself. `pread64` reads one piece at a time.
 
 ### Bypass the page cache
@@ -155,8 +157,8 @@ every byte or raise. Direct I/O needs aligned offsets, lengths and memory:
 - **Aligned ranges** are read straight into your memory. `file.is_aligned(range,
   span)` tells you whether a range is. `AlignedBuffer` provides the memory.
 - **Other ranges** work too. The reader reads the aligned blocks around them and
-  copies the bytes you asked for. It keeps up to 4 MiB of memory for this,
-  allocated when first needed.
+  copies the bytes you asked for. It keeps memory for this, allocated when first
+  needed: 128 KiB times the depth, so 4 MiB by default.
 - **The alignment** comes from the kernel (`file.offset_alignment()` and
   `file.memory_alignment()`). If the kernel or filesystem doesn't report it, as
   on btrfs, it's the page size, and at least 4096.
@@ -230,6 +232,86 @@ An event loop can watch `queue.poll_fd()`. See
 [docs/read-queue.md](docs/read-queue.md), which also has measurements.
 [examples/read_ahead.mojo](examples/read_ahead.mojo) is a complete program.
 
+## Write ranges to a file
+
+`PositionedWriter` writes every byte at the offsets you give, or raises. It
+leaves the file cursor alone:
+
+```mojo
+from io_uring import FileRange, PositionedWriter
+
+var file = open("out.bin", "w")
+var writer = PositionedWriter()
+writer.write_from_at(file, 0, header)
+
+# Consecutive parts of one span go to different places.
+var ranges: Array[FileRange, 2] = [FileRange(4096, 100), FileRange(8192, 50)]
+writer.write_many_from_at(file, Span(ranges), data)
+
+writer.sync(file)
+```
+
+`WriteQueue` writes in the background. It works like `ReadQueue`, with
+`write(file, range, buffer^)` in place of `read`:
+
+```mojo
+from io_uring import AlignedBuffer, FileRange, SharedFile, WriteQueue
+
+var file = SharedFile(open("out.bin", "w"))
+var queue = WriteQueue()
+_ = queue.write(file, FileRange(0, 4096), AlignedBuffer(4096))
+queue.submit()
+compute()
+queue.sync(file)
+while True:
+    guard case .some(var done) = queue.wait() else:
+        break
+    _ = done^.take()  # raises if this write failed
+```
+
+Things to know:
+
+- **A finished write isn't on disk yet.** Call `sync`, or `sync(file,
+  data_only=True)` to skip metadata such as the modification time.
+  `WriteQueue.sync` first runs every request, and waits for them. Failed writes are
+  still reported by `take`, so check each one.
+- **Don't retry a failed `sync`.** The kernel may have dropped the data, and a
+  second call can then succeed without it. Write the data again.
+- **A new file's name needs its own sync**, of the directory that holds it.
+- **After an error, assume nothing about the ranges** of the call that failed. Any
+  part of any of them may have been written.
+- **Don't overlap ranges** in one call, or in requests that are pending together.
+  They're written in any order. The library doesn't check this.
+- **Append mode is rejected**, because Linux then ignores the offset.
+- **Dropping a `WriteQueue` discards writes that haven't started.** Take every
+  request first.
+
+### When this is faster
+
+The gain is in direct writes to a file that already has its full size. At scattered
+offsets on an NVMe 9100 PRO with ext4, in MiB/s:
+
+| Direct writes | `pwrite64` loop | `PositionedWriter` | with `depth=256` |
+| --- | --- | --- | --- |
+| 4 KiB | 349 | 3166 | 8010 |
+| 64 KiB | 3541 | 12989 | 12990 |
+| 1 MiB | 9516 | 12980 | 12970 |
+
+Use `DirectFile(path, writable=True)` for the direct ones. Its ranges and memory
+must be aligned, as `file.is_aligned` reports, because padding a write would
+overwrite the bytes next to it. To end a file at another length, write the padded
+last block and shorten the file.
+
+Elsewhere it often doesn't help. Growing a file from empty wasn't faster. Buffered
+writes were faster in some runs and slower in others. On an encrypted btrfs drive
+that was almost full, no method was reliably faster, and small buffered writes were
+slower than the loop (102 against 166 MiB/s). `PositionedWriter.synchronous()`
+gives you the loop. See
+[docs/writing.md](docs/writing.md) for every measurement.
+
+[examples/write_copy.mojo](examples/write_copy.mojo) copies a file with both
+queues.
+
 ## Use a ring directly
 
 Take a submission entry, describe an operation, submit it, then read the
@@ -280,7 +362,7 @@ Things to know:
   completion arrives.
 - **Submitting without waiting** is `submit_and_wait(wait_nr=0)`.
 
-The operations are `Accept`, `Connect`, `Nop`, `Read`, `Recv`, `Send`,
+The operations are `Accept`, `Connect`, `Fsync`, `Nop`, `Read`, `Recv`, `Send`,
 `SendZc` and `Write`. `Read` and `Recv` take a mutable span, and the sending
 operations accept a read-only one. `Fd.borrow(file)` gives the descriptor of an
 open file, and sockets come from `io_uring.mojix.net.socket`.
@@ -329,7 +411,7 @@ byte count that fits it.
 | Feature | Linux |
 | --- | --- |
 | Rings, with a single shared mapping | 5.4 |
-| `Read`, `Write`, `Send`, `Recv`, `PositionedReader`, `ReadQueue` | 5.6 |
+| `Read`, `Write`, `Send`, `Recv`, `PositionedReader`, `PositionedWriter`, both queues | 5.6 |
 | Waiting with a timeout (`WaitArg`) | 5.11 |
 | Alignment reported to `DirectFile` | 6.1 |
 | Skipping completions for successful operations | 5.17 |
@@ -361,7 +443,7 @@ the working directory, or `IO_URING_TEST_DIR` if set. ext4 checks the most.
 
 | Package | Contents |
 | --- | --- |
-| `io_uring` | Rings, operations, `PositionedReader`, `ReadQueue` and `DirectFile` |
+| `io_uring` | Rings, operations, readers, writers, queues and `DirectFile` |
 | `io_uring.mojix` | Typed wrappers for system calls, descriptors and sockets |
 | `io_uring.linux_raw` | Linux constants, structures and raw system calls |
 

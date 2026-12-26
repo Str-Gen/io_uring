@@ -25,7 +25,7 @@ from io_uring.positioned import (
     _Alignment,
     _Batch,
     _enter,
-    _pread_many,
+    _transfer_many,
 )
 
 comptime CHUNK = 1024 * 1024
@@ -175,7 +175,7 @@ def check_requests[offset: Int, memory: Int, limit: Int](path: String) raises:
     var file = open(path, "r")
     var fd = Fd.borrow(file)
     var ring = IoUring[](sq_entries=DEPTH)
-    var batch = _Batch[DEPTH]()
+    var batch = _Batch(DEPTH)
     var blocks = AlignedBuffer(DEPTH * _BOUNCE, alignment=offset)
     var buffer = AlignedBuffer(CHUNK + 4 * offset, alignment=offset)
     var alignment = _Alignment[True](
@@ -196,7 +196,7 @@ def check_requests[offset: Int, memory: Int, limit: Int](path: String) raises:
                     return base.unsafe_offset(before)
 
                 var ranges: Array[FileRange, 1] = [FileRange(start, length)]
-                batch.read[strict[offset, memory, limit]](
+                batch.run[strict[offset, memory, limit]](
                     ring, fd, Span(ranges), packed, alignment
                 )
                 check_bytes(dst, start)
