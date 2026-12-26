@@ -26,7 +26,7 @@ Some features need a newer kernel. See [kernel versions](#kernel-versions).
 Install [Pixi](https://pixi.sh), then build the package from a checkout:
 
 ```sh
-git clone --branch v0.2.0 https://github.com/Str-Gen/io_uring.git
+git clone --branch v0.3.0 https://github.com/Str-Gen/io_uring.git
 cd io_uring
 pixi run build
 ```
@@ -439,7 +439,8 @@ Filesystems differ in the direct reads they reject, so `test_direct.mojo` uses
 the working directory, or `IO_URING_TEST_DIR` if set. ext4 checks the most.
 `test` also runs the examples, and `test-package` checks the built package.
 `conda-build` builds and tests a conda package from
-[conda.recipe](conda.recipe/recipe.yaml) for Linux x86-64.
+[conda.recipe](conda.recipe/recipe.yaml) for the platform you
+run it on, x86-64 or aarch64.
 
 | Package | Contents |
 | --- | --- |
