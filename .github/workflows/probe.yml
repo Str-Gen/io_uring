@@ -1,0 +1,49 @@
+name: Probe io_uring
+
+on:
+  push:
+    branches: [ci]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: probe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Report the host and try io_uring
+        shell: bash
+        run: |
+          set -euo pipefail
+          gcc -O2 -Wall -Werror scripts/probe_io_uring.c -o "$RUNNER_TEMP/probe"
+          status=0
+          {
+            echo "runner: ${{ matrix.runner }} (image ${ImageOS:-unknown} ${ImageVersion:-unknown})"
+            echo "kernel: $(uname -srm)"
+            echo "page size: $(getconf PAGESIZE)"
+            if [ -e /proc/sys/kernel/io_uring_disabled ]; then
+              echo "io_uring_disabled: $(cat /proc/sys/kernel/io_uring_disabled)"
+            else
+              echo "io_uring_disabled: not present"
+            fi
+            echo "filesystem: $(stat -f -c %T .)"
+            "$RUNNER_TEMP/probe" LICENSE || status=$?
+          } > "$RUNNER_TEMP/report" 2>&1
+          cat "$RUNNER_TEMP/report"
+          { echo '```'; cat "$RUNNER_TEMP/report"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ]; then
+            echo "::error::io_uring does not work on ${{ matrix.runner }}"
+            exit 1
+          fi
