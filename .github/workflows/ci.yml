@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PIXI_VERSION: v0.87.0
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      # Independent of the library, so a runner that blocks io_uring is not
+      # mistaken for a bug in it.
+      - name: Report the host and check that it permits io_uring
+        shell: bash
+        run: |
+          gcc -O2 -Wall -Werror scripts/probe_io_uring.c -o "$RUNNER_TEMP/probe"
+          status=0
+          {
+            echo "image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+            echo "kernel: $(uname -srm)"
+            echo "page size: $(getconf PAGESIZE)"
+            echo "io_uring_disabled: $(cat /proc/sys/kernel/io_uring_disabled 2>/dev/null || echo 'not present')"
+            "$RUNNER_TEMP/probe" LICENSE || status=$?
+          } > "$RUNNER_TEMP/host" 2>&1
+          cat "$RUNNER_TEMP/host"
+          { echo '```'; cat "$RUNNER_TEMP/host"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ]; then
+            echo "::error::io_uring does not work on ${{ matrix.runner }}"
+            exit 1
+          fi
+      - uses: prefix-dev/setup-pixi@v0.11.4
+        with:
+          pixi-version: ${{ env.PIXI_VERSION }}
+          locked: true
+      - name: Verify Mojo 1.3.0 compiler
+        run: pixi run --locked mojo --version | grep -E '^Mojo 1\.3\.0 '
+      - name: Build
+        run: pixi run --locked build
+      - name: Test
+        shell: bash
+        run: pixi run --locked test 2>&1 | tee "$RUNNER_TEMP/test.log"
+      - name: Test the built package
+        shell: bash
+        run: pixi run --locked test-package 2>&1 | tee "$RUNNER_TEMP/package.log"
+      - name: List skipped tests
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### Tests skipped for lack of kernel support"
+            if [ ! -e "$RUNNER_TEMP/test.log" ]; then
+              echo "The tests did not run."
+            else
+              grep -h SKIPPED "$RUNNER_TEMP"/{test,package}.log 2>/dev/null | sort -u | sed 's/^/- /' > "$RUNNER_TEMP/skipped" || true
+              if [ -s "$RUNNER_TEMP/skipped" ]; then cat "$RUNNER_TEMP/skipped"; else echo "None in the tests that ran."; fi
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: prefix-dev/setup-pixi@v0.11.4
+        with:
+          pixi-version: ${{ env.PIXI_VERSION }}
+          environments: packaging
+          locked: true
+      - name: Build Conda package and test an isolated installation
+        run: pixi run --locked -e packaging conda-build
+      - name: Record package checksums and source revision
+        shell: bash
+        run: |
+          cd build/conda/linux-64
+          sha256sum ./*.conda > SHA256SUMS
+          git rev-parse HEAD > SOURCE_COMMIT
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: mojo-io-uring-conda-linux-64
+          path: |
+            build/conda/linux-64/*.conda
+            build/conda/linux-64/SHA256SUMS
+            build/conda/linux-64/SOURCE_COMMIT
+          if-no-files-found: error
