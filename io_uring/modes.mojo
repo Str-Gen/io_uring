@@ -1,4 +1,4 @@
-from mojix.io_uring import IoUringSetupFlags
+from .mojix.io_uring import IoUringSetupFlags
 
 
 @__nonmaterializable(NoneType)

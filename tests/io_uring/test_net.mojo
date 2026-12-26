@@ -1,9 +1,9 @@
-from mojix.errno import Errno
-from mojix.net.socket import socket, bind, listen
-from mojix.net.types import AddrFamily, SocketType, SocketAddrV4
-from mojix.timespec import Timespec
+from io_uring.mojix.errno import Errno
+from io_uring.mojix.net.socket import socket, bind, listen
+from io_uring.mojix.net.types import AddrFamily, SocketType, SocketAddrV4
+from io_uring.mojix.timespec import Timespec
 from io_uring import Accept, IoUring, Recv, Send, WaitArg
-from mojix.fd import OwnedFd
+from io_uring.mojix.fd import OwnedFd
 from std.ffi import external_call
 from std.testing import assert_equal, assert_raises
 

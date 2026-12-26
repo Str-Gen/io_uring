@@ -1,4 +1,4 @@
-from mojix.io_uring import (
+from io_uring.mojix.io_uring import (
     IoUringParams,
     io_uring_setup,
     io_uring_register,
@@ -9,8 +9,8 @@ from mojix.io_uring import (
     NoRegisterArg,
     NO_ENTER_ARG,
 )
-from mojix.fd import IoUringFileDescriptor
-from mojix.errno import Errno
+from io_uring.mojix.fd import IoUringFileDescriptor
+from io_uring.mojix.errno import Errno
 from kernel import kernel_has
 from std.testing import *
 

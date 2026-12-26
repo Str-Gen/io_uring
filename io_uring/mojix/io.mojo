@@ -1,6 +1,6 @@
 from .ctypes import c_uint
 from .flags import BitFlags
-from linux_raw.general import *
+from ..linux_raw.general import *
 
 
 struct ReadWriteFlags(BitFlags):

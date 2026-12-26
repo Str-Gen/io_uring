@@ -3,7 +3,7 @@
 from std.sys import argv
 
 from io_uring import Fd, IoUring, Read
-from mojix.errno import Errno
+from io_uring.mojix.errno import Errno
 
 
 def main() raises:

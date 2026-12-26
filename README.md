@@ -20,16 +20,15 @@ Some features need a newer kernel. See [kernel versions](#kernel-versions).
 
 ## Install
 
-Install [Pixi](https://pixi.sh), then build the packages from a checkout:
+Install [Pixi](https://pixi.sh), then build the package from a checkout:
 
 ```sh
-git clone --branch v0.1.0 https://github.com/Str-Gen/io_uring.git
+git clone --branch v0.2.0 https://github.com/Str-Gen/io_uring.git
 cd io_uring
 pixi run build
 ```
 
-This writes `io_uring.mojoc`, `mojix.mojoc` and `linux_raw.mojoc` to `build/`.
-Your program needs all three, so pass that directory to Mojo:
+This writes `io_uring.mojoc` to `build/`. Pass that directory to Mojo:
 
 ```sh
 mojo run -I path/to/io_uring/build your_program.mojo
@@ -156,7 +155,8 @@ Things to know:
 - **Failed operations don't raise.** They complete with a negative errno in
   `cqe.res`. `submit_and_wait` and `cq` raise if the system call itself fails.
   The error is an `Errno`, so you can write
-  `except e: if e is Errno.ETIME: ...` with `Errno` from `mojix.errno`.
+  `except e: if e is Errno.ETIME: ...` with `Errno` from
+  `io_uring.mojix.errno`.
 - **Completions arrive in any order.** Set `user_data` to tell them apart.
 - **Transfers can be short.** `cqe.res` is the byte count, which may be less
   than you asked for. One operation moves at most 4 GiB, so a longer span is
@@ -169,14 +169,15 @@ Things to know:
 The operations are `Accept`, `Connect`, `Nop`, `Read`, `Recv`, `Send`,
 `SendZc` and `Write`. `Read` and `Recv` take a mutable span, and the sending
 operations accept a read-only one. `Fd.borrow(file)` gives the descriptor of an
-open file, and sockets come from `mojix.net.socket`. The [tests](tests/io_uring) show timeouts, sockets and
+open file, and sockets come from `io_uring.mojix.net.socket`.
+The [tests](tests/io_uring) show timeouts, sockets and
 provided buffers.
 
 ### Setup options
 
 ```mojo
 from io_uring import IoUring, Params
-from mojix.io_uring import IoUringSetupFlags
+from io_uring.mojix.io_uring import IoUringSetupFlags
 
 var params = Params()
 params.flags |= IoUringSetupFlags.NO_SQARRAY
@@ -237,15 +238,18 @@ pixi run -e packaging conda-build
 
 The tests submit real kernel operations and need Linux 6.6 for full coverage. On
 an older kernel they print `SKIPPED` for each feature it lacks.
-`test` also runs the examples, and `test-package` checks the built packages.
+`test` also runs the examples, and `test-package` checks the built package.
 `conda-build` builds and tests a conda package from
 [conda.recipe](conda.recipe/recipe.yaml) for Linux x86-64.
 
 | Package | Contents |
 | --- | --- |
 | `io_uring` | Rings, operations and `PositionedReader` |
-| `mojix` | Typed wrappers for system calls, descriptors and sockets |
-| `linux_raw` | Linux constants, structures and raw system calls |
+| `io_uring.mojix` | Typed wrappers for system calls, descriptors and sockets |
+| `io_uring.linux_raw` | Linux constants, structures and raw system calls |
+
+Before 0.2.0, `mojix` and `linux_raw` were separate top-level packages. Add the
+`io_uring.` prefix to imports from either one.
 
 [examples/pyroquet.md](examples/pyroquet.md) shows the reader in a Parquet
 library. The Mojo migration incorporates compatibility work from

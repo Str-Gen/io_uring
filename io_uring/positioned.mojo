@@ -3,12 +3,12 @@
 from std.io.file import FileHandle
 from std.os import abort
 
-from linux_raw.general import __NR_pread64
-from linux_raw.syscall import syscall
-from mojix.ctypes import c_void
-from mojix.errno import Errno
-from mojix.fd import Fd
-from mojix.io_uring import (
+from .linux_raw.general import __NR_pread64
+from .linux_raw.syscall import syscall
+from .mojix.ctypes import c_void
+from .mojix.errno import Errno
+from .mojix.fd import Fd
+from .mojix.io_uring import (
     NO_ENTER_ARG,
     _io_uring_enter_result,
 )

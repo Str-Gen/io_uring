@@ -4,7 +4,7 @@ from std.tempfile import TemporaryDirectory
 from std.testing import assert_equal
 
 from io_uring import Fd, IoUring, Read, Write
-from mojix.io_uring import Sqe, SQE64
+from io_uring.mojix.io_uring import Sqe, SQE64
 
 
 def check_reads(mut file: FileHandle, mut first: UInt8, mut last: Int16) raises:

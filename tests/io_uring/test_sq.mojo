@@ -1,8 +1,8 @@
 from io_uring.mm import Region
 from io_uring.modes import NOPOLL
 from io_uring.sq import Sq, SqPtr
-from mojix.io_uring import IoUringParams, SQE64
-from mojix.mm import MapFlags
+from io_uring.mojix.io_uring import IoUringParams, SQE64
+from io_uring.mojix.mm import MapFlags
 from std.testing import assert_equal, assert_false, assert_true
 
 

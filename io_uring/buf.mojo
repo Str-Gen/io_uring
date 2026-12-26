@@ -1,9 +1,9 @@
 from .mm import Region
 from .utils import _atomic_store
-from mojix.ctypes import c_void
-from mojix.errno import Errno
-from mojix.fd import OwnedFd
-from mojix.io_uring import (
+from .mojix.ctypes import c_void
+from .mojix.errno import Errno
+from .mojix.fd import OwnedFd
+from .mojix.io_uring import (
     IoUringBufReg,
     IoUringCqeFlags,
     IoUringRegisterOp,
@@ -11,8 +11,8 @@ from mojix.io_uring import (
     io_uring_register,
     IORING_CQE_BUFFER_SHIFT,
 )
-from mojix.mm import MapFlags
-from mojix.utils import _size_eq, _align_eq
+from .mojix.mm import MapFlags
+from .mojix.utils import _size_eq, _align_eq
 from std.sys.info import bit_width_of, size_of
 from std.memory import Pointer
 

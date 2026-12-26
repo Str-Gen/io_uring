@@ -12,8 +12,8 @@ from std.time import perf_counter, sleep
 
 from io_uring import Fd, FileRange, IoUring
 from io_uring.positioned import _Address, _advance, _Batch, _enter
-from mojix.errno import Errno
-from mojix.io_uring import IoUringOp
+from io_uring.mojix.errno import Errno
+from io_uring.mojix.io_uring import IoUringOp
 
 comptime DEPTH = 8
 comptime COUNT = 100

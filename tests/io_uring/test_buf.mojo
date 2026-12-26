@@ -1,10 +1,10 @@
-from mojix.io_uring import (
+from io_uring.mojix.io_uring import (
     IoUringBufReg,
     IoUringCqeFlags,
     IoUringRegisterOp,
     IoUringSqeFlags,
 )
-from mojix.mm import Advice, madvise
+from io_uring.mojix.mm import Advice, madvise
 from io_uring import Fd, IoUring, Read
 from io_uring.buf import Buf, flags_to_index
 from kernel import kernel_has

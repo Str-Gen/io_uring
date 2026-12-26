@@ -1,7 +1,7 @@
 from .cq import Cq
 from .params import Entries
-from mojix.ctypes import c_void
-from mojix.io_uring import (
+from .mojix.ctypes import c_void
+from .mojix.io_uring import (
     Sqe,
     SQE,
     Cqe,
@@ -9,9 +9,9 @@ from mojix.io_uring import (
     IoUringParams,
     IoUringSetupFlags,
 )
-from mojix.errno import Errno
-from mojix.fd import FileDescriptor
-from mojix.mm import (
+from .mojix.errno import Errno
+from .mojix.fd import FileDescriptor
+from .mojix.mm import (
     mmap,
     mmap_anonymous,
     munmap,

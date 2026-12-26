@@ -6,12 +6,12 @@ from .types import (
     Protocol,
     SocketAddr,
 )
-from mojix.ctypes import c_int
-from mojix.utils import _size_eq
-from mojix.fd import UnsafeFd, OwnedFd, FileDescriptor
-from mojix.errno import Errno, unsafe_decode_result, unsafe_decode_none
-from linux_raw.general import __NR_socket, __NR_bind, __NR_listen
-from linux_raw.syscall import syscall
+from ..ctypes import c_int
+from ..utils import _size_eq
+from ..fd import UnsafeFd, OwnedFd, FileDescriptor
+from ..errno import Errno, unsafe_decode_result, unsafe_decode_none
+from ...linux_raw.general import __NR_socket, __NR_bind, __NR_listen
+from ...linux_raw.syscall import syscall
 
 
 @inline(.always)

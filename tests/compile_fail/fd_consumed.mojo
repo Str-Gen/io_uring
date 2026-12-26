@@ -1,4 +1,4 @@
-from mojix.fd import OwnedFd
+from io_uring.mojix.fd import OwnedFd
 
 
 def consume(var owner: OwnedFd[False]):

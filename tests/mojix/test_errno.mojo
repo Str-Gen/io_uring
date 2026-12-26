@@ -1,9 +1,9 @@
 from io_uring import IoUring, WaitArg
-from mojix.errno import Errno
-from mojix.fd import Fd
-from mojix.net.socket import listen, socket
-from mojix.net.types import AddrFamily, SocketType
-from mojix.timespec import Timespec
+from io_uring.mojix.errno import Errno
+from io_uring.mojix.fd import Fd
+from io_uring.mojix.net.socket import listen, socket
+from io_uring.mojix.net.types import AddrFamily, SocketType
+from io_uring.mojix.timespec import Timespec
 from std.testing import assert_equal, assert_raises, assert_true
 
 

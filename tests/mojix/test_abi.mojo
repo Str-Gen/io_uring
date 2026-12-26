@@ -3,7 +3,7 @@
 from std.sys import align_of, size_of
 from std.testing import assert_equal
 from io_uring.mm import Region
-from mojix.io_uring import (
+from io_uring.mojix.io_uring import (
     Cqe,
     CQE16,
     CQE32,
@@ -12,7 +12,7 @@ from mojix.io_uring import (
     SQE64,
     SQE128,
 )
-from mojix.mm import MapFlags
+from io_uring.mojix.mm import MapFlags
 
 
 def main() raises:

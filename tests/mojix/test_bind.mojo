@@ -1,8 +1,8 @@
 """Check that bind sees the address as it was when the call was made."""
 
-from mojix.fd import OwnedFd
-from mojix.net.socket import bind, socket
-from mojix.net.types import (
+from io_uring.mojix.fd import OwnedFd
+from io_uring.mojix.net.socket import bind, socket
+from io_uring.mojix.net.types import (
     AddrFamily,
     SocketAddrStorV4,
     SocketAddrV4,

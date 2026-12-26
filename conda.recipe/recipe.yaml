@@ -1,5 +1,5 @@
 context:
-  version: "0.1.0"
+  version: "0.2.0"
   mojo_version: "==1.3.0"
 
 package:
@@ -11,8 +11,6 @@ package:
 source:
   path: ..
   filter:
-    - linux_raw/**
-    - mojix/**
     - io_uring/**
     - tests/mojix/test_abi.mojo
     - tests/io_uring/test_positioned.mojo
@@ -26,14 +24,10 @@ build:
   skip:
     - target_platform != "linux-64"
   files:
-    - lib/mojo/linux_raw.mojoc
-    - lib/mojo/mojix.mojoc
     - lib/mojo/io_uring.mojoc
   script:
     - mkdir -p "$PREFIX/lib/mojo"
-    - mojo precompile -I . linux_raw -o "$PREFIX/lib/mojo/linux_raw.mojoc"
-    - mojo precompile -I . mojix -o "$PREFIX/lib/mojo/mojix.mojoc"
-    - mojo precompile -I . io_uring -o "$PREFIX/lib/mojo/io_uring.mojoc"
+    - mojo precompile io_uring -o "$PREFIX/lib/mojo/io_uring.mojoc"
 
 requirements:
   build:

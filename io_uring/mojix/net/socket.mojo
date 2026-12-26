@@ -9,8 +9,8 @@ from .types import (
     SocketAddrStor,
     SocketAddrV4,
 )
-from mojix.errno import Errno
-from mojix.fd import OwnedFd, FileDescriptor
+from ..errno import Errno
+from ..fd import OwnedFd, FileDescriptor
 
 
 @inline(.always)

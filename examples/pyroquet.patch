@@ -14,10 +14,10 @@ index 21f6d9d..ff09b2d 100644
 +
 +```sh
 +pixi run --manifest-path ../io_uring/pixi.toml build
-+pixi run bash -c 'install -m 644 ../io_uring/build/{linux_raw,mojix,io_uring}.mojoc "$CONDA_PREFIX/lib/mojo/"'
++pixi run bash -c 'install -m 644 ../io_uring/build/io_uring.mojoc "$CONDA_PREFIX/lib/mojo/"'
 +```
 +
-+The second command makes the three packages available to ordinary Pyroquet tasks.
++The second command makes the package available to ordinary Pyroquet tasks.
 +For a standalone compile, you can instead pass the package directory explicitly:
 +
 +```sh

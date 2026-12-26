@@ -1,6 +1,6 @@
 from io_uring import Fd, IoUring, Recv
-from mojix.io import ReadWriteFlags
-from mojix.io_uring import (
+from io_uring.mojix.io import ReadWriteFlags
+from io_uring.mojix.io_uring import (
     IoUringAcceptFlags,
     IoUringCqeFlags,
     IoUringEnterFlags,
@@ -14,9 +14,9 @@ from mojix.io_uring import (
     IoUringSqeFlags,
     IoUringSqFlags,
 )
-from mojix.flags import BitFlags
-from mojix.mm import MapFlags, ProtFlags
-from mojix.net.types import RecvFlags, SendFlags, SocketFlags
+from io_uring.mojix.flags import BitFlags
+from io_uring.mojix.mm import MapFlags, ProtFlags
+from io_uring.mojix.net.types import RecvFlags, SendFlags, SocketFlags
 from std.sys import size_of
 from std.testing import assert_equal, assert_false, assert_true
 

@@ -1,6 +1,6 @@
 from io_uring import CQE16, CQE32, SQE64, SQE128, IoUring, Params
 from io_uring.modes import IOPOLL, NOPOLL
-from mojix.io_uring import IoUringParams, IoUringSetupFlags
+from io_uring.mojix.io_uring import IoUringParams, IoUringSetupFlags
 from std.testing import assert_equal, assert_raises
 
 

@@ -1,7 +1,7 @@
 from .mm import Region
 from .utils import AtomicOrdering, _atomic_load, _atomic_store
-from mojix.io_uring import Cqe, CQE, CQE16, CQE32, IoUringParams
-from mojix.utils import _size_eq, _align_eq
+from .mojix.io_uring import Cqe, CQE, CQE16, CQE32, IoUringParams
+from .mojix.utils import _size_eq, _align_eq
 from std.memory import Pointer
 
 

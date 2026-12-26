@@ -1,5 +1,5 @@
-from mojix.io_uring import Sqe, SQE128
-from mojix.utils import DTypeArray
+from io_uring.mojix.io_uring import Sqe, SQE128
+from io_uring.mojix.utils import DTypeArray
 
 
 def both(mut x: DTypeArray, mut y: DTypeArray):

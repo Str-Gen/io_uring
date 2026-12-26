@@ -1,6 +1,6 @@
 from std.bit import byte_swap
 from std.sys.info import align_of, Endian, size_of
-from linux_raw.utils import DTypeArray
+from ..linux_raw.utils import DTypeArray
 
 
 @inline(.nodebug)

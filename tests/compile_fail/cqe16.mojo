@@ -1,6 +1,6 @@
 from io_uring.mm import Region
-from mojix.io_uring import Cqe, CQE16
-from mojix.mm import MapFlags
+from io_uring.mojix.io_uring import Cqe, CQE16
+from io_uring.mojix.mm import MapFlags
 
 
 def main() raises:

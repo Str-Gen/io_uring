@@ -1,8 +1,8 @@
-from mojix.errno import Errno
-from mojix.io_uring import IoUringSetupFlags, SQE128
-from mojix.net.socket import socket
-from mojix.net.types import AddrFamily, RecvFlags, SocketType
-from mojix.timespec import Timespec
+from io_uring.mojix.errno import Errno
+from io_uring.mojix.io_uring import IoUringSetupFlags, SQE128
+from io_uring.mojix.net.socket import socket
+from io_uring.mojix.net.types import AddrFamily, RecvFlags, SocketType
+from io_uring.mojix.timespec import Timespec
 from io_uring import IoUring, Params, WaitArg
 from io_uring.op import Nop, Recv
 from kernel import kernel_has

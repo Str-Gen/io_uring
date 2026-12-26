@@ -4,10 +4,10 @@ from .sq import Sq, SqPtr
 from .modes import PollingMode, NOPOLL, IOPOLL, SQPOLL
 from .mm import MemoryMapping, Region
 from .params import Params
-from mojix.ctypes import c_void
-from mojix.errno import Errno
-from mojix.fd import OwnedFd
-from mojix.io_uring import (
+from .mojix.ctypes import c_void
+from .mojix.errno import Errno
+from .mojix.fd import OwnedFd
+from .mojix.io_uring import (
     Sqe,
     SQE,
     SQE64,
@@ -30,7 +30,7 @@ from mojix.io_uring import (
     EnterArg,
     NO_ENTER_ARG,
 )
-from mojix.utils import DTypeArray
+from .mojix.utils import DTypeArray
 from std.sys.info import size_of
 from std.sys.intrinsics import unlikely
 

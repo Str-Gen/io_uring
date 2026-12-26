@@ -1,5 +1,5 @@
-from mojix.ctypes import c_void
-from mojix.net.types import (
+from .mojix.ctypes import c_void
+from .mojix.net.types import (
     SocketAddr,
     SocketAddrMut,
     SocketAddrV4,
@@ -7,8 +7,8 @@ from mojix.net.types import (
     SendFlags,
     SocketFlags,
 )
-from mojix.io import ReadWriteFlags
-from mojix.io_uring import (
+from .mojix.io import ReadWriteFlags
+from .mojix.io_uring import (
     Sqe,
     SQE,
     SQE128,
@@ -17,8 +17,8 @@ from mojix.io_uring import (
     IoUringSqeFlags,
     IoUringSendFlags,
 )
-from mojix.fd import NoFd, Fd, IoUringFileDescriptor, UnsafeFd
-from mojix.utils import _size_eq
+from .mojix.fd import NoFd, Fd, IoUringFileDescriptor, UnsafeFd
+from .mojix.utils import _size_eq
 from std.memory import Pointer
 
 

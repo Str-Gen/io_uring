@@ -2,7 +2,7 @@ from .mm import Region
 from .op import _nop_data
 from .modes import PollingMode, SQPOLL
 from .utils import AtomicOrdering, _atomic_load, _atomic_store
-from mojix.io_uring import (
+from .mojix.io_uring import (
     Sqe,
     SQE,
     SQE64,
@@ -11,7 +11,7 @@ from mojix.io_uring import (
     IoUringSetupFlags,
     IoUringSqFlags,
 )
-from mojix.utils import _size_eq, _align_eq
+from .mojix.utils import _size_eq, _align_eq
 from std.memory import Pointer
 
 

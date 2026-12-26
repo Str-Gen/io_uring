@@ -1,6 +1,6 @@
 from io_uring.params import CQ_ENTRIES_MAX, SQ_ENTRIES_MAX, Entries
-from mojix.errno import Errno
-from mojix.io_uring import IoUringParams, IoUringSetupFlags
+from io_uring.mojix.errno import Errno
+from io_uring.mojix.io_uring import IoUringParams, IoUringSetupFlags
 from std.testing import assert_equal, assert_true
 
 

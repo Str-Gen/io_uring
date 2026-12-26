@@ -1,7 +1,7 @@
-from mojix import sigset_t
-from mojix.ctypes import c_void
-from mojix.io_uring import EnterArg, IoUringEnterFlags, IoUringGetEventsArg
-from mojix.timespec import Timespec
+from .mojix import sigset_t
+from .mojix.ctypes import c_void
+from .mojix.io_uring import EnterArg, IoUringEnterFlags, IoUringGetEventsArg
+from .mojix.timespec import Timespec
 from std.sys.info import size_of
 from std.memory import Pointer
 

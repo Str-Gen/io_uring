@@ -1,5 +1,5 @@
-from mojix.errno import Errno
-from mojix.io_uring import IoUringParams, IoUringSetupFlags
+from .mojix.errno import Errno
+from .mojix.io_uring import IoUringParams, IoUringSetupFlags
 from std.bit import next_power_of_two
 
 comptime SQ_ENTRIES_MAX = 32768
