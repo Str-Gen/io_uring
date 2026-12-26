@@ -5,6 +5,7 @@ from .modes import PollingMode, NOPOLL, IOPOLL, SQPOLL
 from .mm import MemoryMapping, Region
 from .params import Params
 from mojix.ctypes import c_void
+from mojix.errno import Errno
 from mojix.fd import OwnedFd
 from mojix.io_uring import (
     Sqe,
@@ -74,7 +75,7 @@ struct IoUring[
             self.fd = io_uring_setup[Self.is_registered](sq_entries, params)
         else:
             var fd = io_uring_setup[Self.is_registered](sq_entries, params)
-            if not params.features & IoUringFeatureFlags.SINGLE_MMAP:
+            guard params.features & IoUringFeatureFlags.SINGLE_MMAP else:
                 raise "system outdated"
             var ring_len = params.cq_off.cqes + params.cq_entries * UInt32(
                 Self.cqe.size
@@ -112,18 +113,6 @@ struct IoUring[
         self.mem^.__deinit__()
         self.fd^.__deinit__()
 
-    @inline(.always)
-    def __init__(out self, *, deinit move: Self):
-        """Moves data of an existing IoUring into a new one.
-
-        Args:
-            move: The existing IoUring.
-        """
-        self._sq = move._sq^
-        self._cq = move._cq^
-        self.fd = move.fd^
-        self.mem = move.mem^
-
     # ===-------------------------------------------------------------------===#
     # Methods
     # ===-------------------------------------------------------------------===#
@@ -132,9 +121,10 @@ struct IoUring[
     def _resolve_setup_flags(
         flags: IoUringSetupFlags,
     ) raises -> IoUringSetupFlags:
-        comptime assert (
-            Self.polling is not SQPOLL
-        ), "SQPOLL mode is disabled because Mojo does not have atomic fence"
+        comptime assert Self.polling is not SQPOLL, (
+            "SQPOLL mode is disabled because the submission path does not issue"
+            " the fence it requires"
+        )
 
         comptime required = (
             Self.sqe.setup_flags
@@ -161,7 +151,9 @@ struct IoUring[
             required | IoUringSetupFlags.HYBRID_IOPOLL if Self.polling
             is IOPOLL else required
         )
-        var conflicts = flags.value & constrained_flags.value & ~allowed.value
+        var conflicts = (
+            flags.bits() & constrained_flags.bits() & ~allowed.bits()
+        )
         if conflicts:
             raise Error(
                 t"setup flags incompatible with typed ring (mask {conflicts})"
@@ -188,13 +180,13 @@ struct IoUring[
         self._sq.sync_head()
 
     @inline(.always)
-    def submit_and_wait(mut self, *, wait_nr: UInt32) raises -> UInt32:
+    def submit_and_wait(mut self, *, wait_nr: UInt32) raises Errno -> UInt32:
         return self.submit_and_wait(wait_nr=wait_nr, arg=NO_ENTER_ARG)
 
     @inline(.always)
     def submit_and_wait(
         mut self, *, wait_nr: UInt32, arg: EnterArg
-    ) raises -> UInt32:
+    ) raises Errno -> UInt32:
         var submitted = self._sq.flush()
         var flags = IoUringEnterFlags()
 
@@ -217,35 +209,36 @@ struct IoUring[
     ) -> Bool:
         comptime if Self.polling is not SQPOLL:
             return True
+        else:
+            guard submitted else:
+                return False
 
-        if submitted == 0:
-            return False
-
-        # FIXME: Need to use atomic fence here to ensure the kernel
-        # can see the store to the `self._sq._tail` before we read the flags.
-        # [Reference]: https://github.com/modularml/mojo/issues/3162.
-
-        if unlikely(Bool(self._sq.flags() & IoUringSqFlags.NEED_WAKEUP)):
+            # FIXME: SQPOLL needs a sequentially consistent `std.atomic.fence`
+            # here, so that the kernel sees the store to `self._sq._tail`
+            # before we read the flags. Until it is added and tested, SQPOLL
+            # doesn't compile.
+            guard unlikely(
+                Bool(self._sq.flags() & IoUringSqFlags.NEED_WAKEUP)
+            ) else:
+                return False
             flags |= IoUringEnterFlags.SQ_WAKEUP
             return True
-
-        return False
 
     @inline(.always)
     def cq(
         mut self, *, wait_nr: UInt32
-    ) raises -> CqPtr[Self.cqe, origin_of(self._cq)]:
+    ) raises Errno -> CqPtr[Self.cqe, origin_of(self._cq)]:
         return self.cq(wait_nr=wait_nr, arg=NO_ENTER_ARG)
 
     @inline(.always)
     def cq(
         mut self, *, wait_nr: UInt32, arg: EnterArg
-    ) raises -> CqPtr[Self.cqe, origin_of(self._cq)]:
+    ) raises Errno -> CqPtr[Self.cqe, origin_of(self._cq)]:
         self.flush_cq(wait_nr, arg)
         return self._cq
 
     @inline(.always)
-    def flush_cq(mut self, wait_nr: UInt32, arg: EnterArg) raises:
+    def flush_cq(mut self, wait_nr: UInt32, arg: EnterArg) raises Errno:
         self._cq.sync_tail()
         var ready = len(self._cq)
         if ready < Int(wait_nr) or (ready == 0 and self.cq_needs_flush()):
@@ -272,7 +265,7 @@ struct IoUring[
             return self.cq_needs_flush()
 
     @inline(.always)
-    def register(self, arg: RegisterArg) raises -> UInt32:
+    def register(self, arg: RegisterArg) raises Errno -> UInt32:
         return io_uring_register(self.fd, arg)
 
     @inline(.always)
@@ -283,7 +276,7 @@ struct IoUring[
         min_complete: UInt32,
         flags: IoUringEnterFlags,
         arg: EnterArg,
-    ) raises -> UInt32:
+    ) raises Errno -> UInt32:
         return io_uring_enter(
             self.fd,
             to_submit=to_submit,
@@ -299,10 +292,9 @@ struct IoUring[
         bgid: UInt16,
         entries: UInt16,
         entry_size: UInt32,
-        out ring: BufRing,
-    ) raises:
-        ring = BufRing(self, bgid=bgid, entries=entries, entry_size=entry_size)
-
-    @inline(.always)
-    def unsafe_delete_buf_ring(self, var buf_ring: BufRing) raises:
-        buf_ring^.unsafe_unregister(self)
+        out ring: BufRing[Self.is_registered, origin_of(self.fd)],
+    ) raises Errno:
+        """Register a group of buffers, which the result owns."""
+        ring = BufRing(
+            self.fd, bgid=bgid, entries=entries, entry_size=entry_size
+        )

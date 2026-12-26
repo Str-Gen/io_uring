@@ -35,7 +35,7 @@ struct Region(Movable):
     @inline(.always)
     def __init__[
         Fd: FileDescriptor
-    ](out self, *, fd: Fd, offset: UInt64, len: UInt) raises:
+    ](out self, *, fd: Fd, offset: UInt64, len: UInt) raises Errno:
         self.ptr = mmap(
             unsafe_ptr=None,
             len=len,
@@ -50,7 +50,7 @@ struct Region(Movable):
     @inline(.always)
     def __init__[
         is_shared: Bool = True
-    ](out self, *, len: UInt, flags: MapFlags) raises:
+    ](out self, *, len: UInt, flags: MapFlags) raises Errno:
         self.ptr = mmap_anonymous(
             unsafe_ptr=None,
             len=len,
@@ -69,23 +69,13 @@ struct Region(Movable):
         except:
             pass
 
-    @inline(.always)
-    def __init__(out self, *, deinit move: Self):
-        """Moves data of an existing Region into a new one.
-
-        Args:
-            move: The existing Region.
-        """
-        self.ptr = move.ptr
-        self.len = move.len
-
     # ===-------------------------------------------------------------------===#
     # Factory methods
     # ===-------------------------------------------------------------------===#
 
     @inline(.always)
     @staticmethod
-    def private(out self: Self, *, len: UInt, flags: MapFlags) raises:
+    def private(out self: Self, *, len: UInt, flags: MapFlags) raises Errno:
         self = Self.__init__[is_shared=False](len=len, flags=flags)
 
     # ===-------------------------------------------------------------------===#
@@ -93,7 +83,12 @@ struct Region(Movable):
     # ===-------------------------------------------------------------------===#
 
     @inline(.always)
-    def dontfork(self) raises:
+    def leak(deinit self):
+        """Give up ownership without unmapping the memory."""
+        pass
+
+    @inline(.always)
+    def dontfork(self) raises Errno:
         madvise(unsafe_ptr=self.ptr, len=self.len, advice=Advice.DONTFORK)
 
     @inline(.always)
@@ -122,14 +117,12 @@ struct Region(Movable):
     def unsafe_mut_ptr[T: AnyType](mut self) -> Pointer[T, origin_of(self)]:
         """Returns a mutable pointer to the region memory.
 
-        The underlying memory from mmap is always writable; this method
-        provides a mutable pointer by rebinding the MutUntrackedOrigin
-        pointer to the Region's own mutable origin.
+        The pointer borrows the region, so it can't outlive the mapping.
         """
-        var p8 = rebind[Pointer[UInt8, origin_of(self)]](
-            self.ptr.unsafe_bitcast[UInt8]()
-        )
-        return p8.unsafe_bitcast[T]()
+        # SAFETY: `self` owns the mapping, which is always writable.
+        return self.ptr.unsafe_origin_cast[origin_of(self)]().unsafe_bitcast[
+            T
+        ]()
 
     @inline(.always)
     def addr(self) -> UInt64:
@@ -151,7 +144,7 @@ struct MemoryMapping[sqe: SQE, cqe: CQE](Movable):
 
     def __init__(
         out self, sq_entries: UInt32, mut params: IoUringParams
-    ) raises:
+    ) raises Errno:
         var entries = Entries(sq_entries=sq_entries, params=params)
         # FIXME: Get the actual page size value at runtime.
         comptime page_size = 4096
@@ -169,7 +162,7 @@ struct MemoryMapping[sqe: SQE, cqe: CQE](Movable):
 
         comptime HUGE_PAGE_SIZE = 1 << 21
         if sqes_size > HUGE_PAGE_SIZE or sq_cq_size > HUGE_PAGE_SIZE:
-            raise String(Errno.ENOMEM)
+            raise Errno.ENOMEM
 
         var flags = MapFlags()
         if sqes_size <= page_size:
@@ -192,21 +185,11 @@ struct MemoryMapping[sqe: SQE, cqe: CQE](Movable):
         params.cq_off.user_addr = self.sq_cq_mem.addr()
         params.sq_off.user_addr = self.sqes_mem.addr()
 
-    @inline(.always)
-    def __init__(out self, *, deinit move: Self):
-        """Moves data of an existing MemoryMapping into a new one.
-
-        Args:
-            move: The existing MemoryMapping.
-        """
-        self.sqes_mem = move.sqes_mem^
-        self.sq_cq_mem = move.sq_cq_mem^
-
     # ===-------------------------------------------------------------------===#
     # Methods
     # ===-------------------------------------------------------------------===#
 
     @inline(.always)
-    def dontfork(self) raises:
+    def dontfork(self) raises Errno:
         self.sqes_mem.dontfork()
         self.sq_cq_mem.dontfork()

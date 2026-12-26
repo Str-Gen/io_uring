@@ -9,6 +9,7 @@ from mojix.io_uring import (
     SQE128,
     IoUringParams,
     IoUringSetupFlags,
+    IoUringSqFlags,
 )
 from mojix.utils import _size_eq, _align_eq
 from std.memory import Pointer
@@ -92,24 +93,6 @@ struct Sq[type: SQE, polling: PollingMode](Boolable, Movable, Sized):
         self.sqe_head = self._head[]
         self.sqe_tail = self._tail[]
 
-    @inline(.always)
-    def __init__(out self, *, deinit move: Self):
-        """Moves data of an existing Sq into a new one.
-
-        Args:
-            move: The existing Sq.
-        """
-        self._head = move._head
-        self._tail = move._tail
-        self._flags = move._flags
-        self.dropped = move.dropped
-        self.array = move.array
-        self.sqes = move.sqes
-        self.sqe_head = move.sqe_head
-        self.sqe_tail = move.sqe_tail
-        self.ring_mask = move.ring_mask
-        self.ring_entries = move.ring_entries
-
     # ===-------------------------------------------------------------------===#
     # Trait implementations
     # ===-------------------------------------------------------------------===#
@@ -164,8 +147,10 @@ struct Sq[type: SQE, polling: PollingMode](Boolable, Movable, Sized):
         return self.sqe_tail - self.sqe_head
 
     @inline(.always)
-    def flags(self) -> UInt32:
-        return _atomic_load[AtomicOrdering.relaxed](self._flags)
+    def flags(self) -> IoUringSqFlags:
+        return IoUringSqFlags(
+            bits=_atomic_load[AtomicOrdering.relaxed](self._flags)
+        )
 
 
 struct SqPtr[type: SQE, polling: PollingMode, sq_origin: MutOrigin](
@@ -194,14 +179,15 @@ struct SqPtr[type: SQE, polling: PollingMode, sq_origin: MutOrigin](
     def __next__[
         origin: MutOrigin
     ](ref[origin] self) raises StopIteration -> ref[origin] Sqe[Self.type]:
-        if not self:
+        guard self else:
             raise StopIteration()
         var ptr = self.sq[].sqes.unsafe_offset(
             self.sq[].sqe_tail & self.sq[].ring_mask
         )
         self.sq[].sqe_tail += 1
-        var mut_ptr = rebind[Pointer[Sqe[Self.type], origin]](ptr)
-        return _nop_data(mut_ptr[])
+        # SAFETY: the entry is in the ring's mapping, which outlives the borrowed
+        # queue, and advancing the tail gave it to this caller alone.
+        return _nop_data(ptr.unsafe_origin_cast[origin]()[])
 
     # ===------------------------------------------------------------------=== #
     # Trait implementations
