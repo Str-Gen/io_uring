@@ -232,11 +232,14 @@ for the details.
 pixi run build
 pixi run test
 pixi run test-package
+pixi run -e packaging conda-build
 ```
 
 The tests submit real kernel operations and need Linux 6.6 for full coverage. On
 an older kernel they print `SKIPPED` for each feature it lacks.
 `test` also runs the examples, and `test-package` checks the built packages.
+`conda-build` builds and tests a conda package from
+[conda.recipe](conda.recipe/recipe.yaml) for Linux x86-64.
 
 | Package | Contents |
 | --- | --- |

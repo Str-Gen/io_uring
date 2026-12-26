@@ -13,3 +13,12 @@ test-package = { cmd = "bash scripts/test_package.sh", depends-on = ["build"] }
 
 [dependencies]
 mojo = "==1.3.0"
+
+[feature.packaging.dependencies]
+rattler-build = "==0.76.1"
+
+[feature.packaging.tasks]
+conda-build = "rattler-build build --recipe conda.recipe/recipe.yaml --output-dir build/conda -c https://conda.modular.com/max -c conda-forge"
+
+[environments]
+packaging = ["packaging"]
