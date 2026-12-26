@@ -23,7 +23,7 @@ Some features need a newer kernel. See [kernel versions](#kernel-versions).
 Install [Pixi](https://pixi.sh), then build the packages from a checkout:
 
 ```sh
-git clone https://github.com/Str-Gen/io_uring.git
+git clone --branch v0.1.0 https://github.com/Str-Gen/io_uring.git
 cd io_uring
 pixi run build
 ```
