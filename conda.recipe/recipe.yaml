@@ -20,9 +20,9 @@ source:
 
 build:
   number: 0
-  # The source also targets aarch64, but only x86-64 has been tested.
+  # io_uring is a Linux interface.
   skip:
-    - target_platform != "linux-64"
+    - not linux
   files:
     - lib/mojo/io_uring.mojoc
   script:
@@ -47,7 +47,7 @@ tests:
       - mojo run examples/ring_read.mojo README.md
     requirements:
       run:
-        - gcc_linux-64
+        - gcc_${{ target_platform }}
     files:
       source:
         - tests/mojix/test_abi.mojo
