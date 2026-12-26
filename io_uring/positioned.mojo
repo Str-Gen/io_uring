@@ -103,18 +103,26 @@ struct _Alignment[direct: Bool](TrivialRegisterPassable):
     """Alignment of addresses, which divides `offset`."""
     var bounce: _Address
     """_BOUNCE aligned bytes per slot, or dangling if every range is aligned."""
+    var chunk: Int
+    """The most bytes in a piece that is read in place."""
 
     def __init__(out self) where not Self.direct:
         self.offset = 1
         self.memory = 1
         self.bounce = _Address.unsafe_dangling()
+        self.chunk = _CHUNK
 
     def __init__(
-        out self, offset: Int, memory: Int, bounce: _Address
+        out self,
+        offset: Int,
+        memory: Int,
+        bounce: _Address,
+        chunk: Int = _DIRECT_CHUNK,
     ) where Self.direct:
         self.offset = offset
         self.memory = memory
         self.bounce = bounce
+        self.chunk = chunk
 
     @inline(.always)
     def floor(self, position: Int) -> Int:
@@ -143,7 +151,7 @@ struct _Alignment[direct: Bool](TrivialRegisterPassable):
         # Read a small range at once, even if only its end is misaligned.
         if fits and (stop == self.floor(stop) or stop - start > _BOUNCE):
             slot.bounced = False
-            stop = min(start + _DIRECT_CHUNK, self.floor(stop))
+            stop = min(start + self.chunk, self.floor(stop))
         else:
             slot.bounced = True
             var block = self.floor(start)
@@ -253,6 +261,27 @@ def _enter(ring: IoUring[], pending: UInt32) -> Int64:
     return _io_uring_enter_result(ring.fd, pending, 1, .GETEVENTS, NO_ENTER_ARG)
 
 
+def _unsubmit(mut ring: IoUring[]) -> Optional[Int]:
+    """Take back the newest entry the kernel hasn't consumed.
+
+    Return its user_data, or None if there is none. Only the thread that owns
+    the ring can consume published entries, because there is no SQPOLL.
+    """
+    guard ring._sq.flush() else:
+        return None
+    ring._sq.sqe_tail -= 1
+    ring._sq.sync_tail()
+    var index = ring._sq.sqe_tail & ring._sq.ring_mask
+    return Int(ring._sq.sqes[unsafe_offset=index].user_data)
+
+
+def _pread(fd: Fd[_], target: _Target) -> Int:
+    """Return the byte count or negated errno of one read."""
+    return syscall[__NR_pread64, Int](
+        fd.unsafe_fd(), target.address, target.length, Int64(target.offset)
+    )
+
+
 def _pread_many[
     Dest: def(Int, Int) -> _Address
 ](
@@ -267,13 +296,7 @@ def _pread_many[
     while pieces.take(slot, requests, alignment, dest):
         var request = requests[slot.request]
         while slot.done < slot.end:
-            var target = alignment.target(slot, request, 0)
-            slot.result = syscall[__NR_pread64, Int](
-                fd.unsafe_fd(),
-                target.address,
-                target.length,
-                Int64(target.offset),
-            )
+            slot.result = _pread(fd, alignment.target(slot, request, 0))
             if not alignment.absorb(slot, request, 0):
                 _advance(request, slot.result, slot.done)
 
@@ -417,15 +440,11 @@ struct _Batch[depth: Int](Movable):
             if not self._wait_error:
                 self._wait_error = rc
             return 0
-        # Only this thread can consume the published SQEs. Retract the
-        # unconsumed ones and record the error for each of their slots.
-        for entry in range(left):
-            var index = (ring._sq.sqe_head + entry) & ring._sq.ring_mask
-            var i = Int(ring._sq.sqes[unsafe_offset=index].user_data)
+        while True:
+            guard case .some(var i) = _unsubmit(ring) else:
+                break
             self._slots[i].result = Int(rc)
             self._fail(i)
-        ring._sq.sqe_tail = ring._sq.sqe_head
-        ring._sq.sync_tail()
         return Int(left)
 
     def _settle(

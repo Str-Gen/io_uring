@@ -1,10 +1,12 @@
 # io_uring
 
 Linux [`io_uring`](https://man7.org/linux/man-pages/man7/io_uring.7.html) for
-Mojo. The library has two entry points:
+Mojo. The library has three entry points:
 
 - **`PositionedReader`** reads exact byte ranges from a file, many at a time.
   Start here if you want bytes from a file.
+- **`ReadQueue`** reads ranges in the background while your program computes,
+  from any number of files. Use it to build a loader or a read-ahead.
 - **`IoUring`** is a thin, typed layer over the kernel's submission and
   completion queues. Use it for sockets, writes, or control over batching.
 
@@ -166,6 +168,68 @@ written to. `AlignedBuffer` writes its memory once to avoid the latter.
 
 [examples/direct_read.mojo](examples/direct_read.mojo) is a complete program.
 
+## Read while you compute
+
+`ReadQueue` starts reads and returns. You take each range when it arrives:
+
+```mojo
+from io_uring import AlignedBuffer, FileRange, ReadQueue, SharedFile
+
+var file = SharedFile(open("data.bin", "r"))
+var queue = ReadQueue()
+for i in range(4):
+    _ = queue.read(file, FileRange(i * 4096, 4096), AlignedBuffer(4096))
+queue.submit()
+
+compute()
+
+while True:
+    guard case .some(var done) = queue.wait() else:
+        break
+    print("range at", done.range.offset)
+    var buffer = done^.take()
+    use(buffer.span())
+```
+
+| Call | What it does | Can wait |
+| --- | --- | --- |
+| `read(file, range, buffer^)` | Adds a request and returns its ID | No |
+| `submit()` | Starts what fits | No |
+| `poll()` | Submits, then returns a finished request or `None` | No |
+| `wait()` | Returns a finished request, or `None` if none is pending | Yes |
+
+- **Requests finish in any order.** `done.id` equals the ID that `read`
+  returned, and `done.range` is the range.
+- **A failed request doesn't affect the others.** `done.error` holds the reason,
+  and `done^.take()` raises it. `done^.into_buffer()` returns the buffer either
+  way.
+- **The queue owns the buffer until the request is done**, so the compiler
+  rejects touching it too early. Pass it to `read` again to reuse it. It may be
+  longer than the range.
+- **Nothing starts between calls.** A queue runs `depth` pieces at once, 32 by
+  default, each up to 1 MiB or 512 KiB with `DirectFile`. If you add more than
+  that, call `submit` now and then during long computations.
+- **Keep the queue while you want its reads.** Mojo drops it after its last use.
+  It then waits for the reads that are running and discards the rest.
+- **Submitting costs time too.** The kernel does part of the work inside that
+  call. The queue hands ordinary reads from 16 KiB up to a kernel worker to keep
+  it short.
+
+`SharedFile` takes an ordinary file or a `DirectFile`. Copies share the open
+file, which stays open until the last request on it finishes.
+
+To read into other memory, such as pages registered with an accelerator, write a
+type that implements `IoBuffer` and use `ReadQueue[YourBuffer]`. Moving a value
+of that type must not move its bytes. The compiler can't check this.
+
+`ReadQueue(allow_fallback=True)` uses `pread64` where io_uring isn't available.
+Reads then run only inside `wait`, so they don't overlap with your computation,
+and `poll` never finishes one that has bytes to read.
+
+An event loop can watch `queue.poll_fd()`. See
+[docs/read-queue.md](docs/read-queue.md), which also has measurements.
+[examples/read_ahead.mojo](examples/read_ahead.mojo) is a complete program.
+
 ## Use a ring directly
 
 Take a submission entry, describe an operation, submit it, then read the
@@ -265,7 +329,7 @@ byte count that fits it.
 | Feature | Linux |
 | --- | --- |
 | Rings, with a single shared mapping | 5.4 |
-| `Read`, `Write`, `Send`, `Recv`, `PositionedReader` | 5.6 |
+| `Read`, `Write`, `Send`, `Recv`, `PositionedReader`, `ReadQueue` | 5.6 |
 | Waiting with a timeout (`WaitArg`) | 5.11 |
 | Alignment reported to `DirectFile` | 6.1 |
 | Skipping completions for successful operations | 5.17 |
@@ -297,7 +361,7 @@ the working directory, or `IO_URING_TEST_DIR` if set. ext4 checks the most.
 
 | Package | Contents |
 | --- | --- |
-| `io_uring` | Rings, operations, `PositionedReader` and `DirectFile` |
+| `io_uring` | Rings, operations, `PositionedReader`, `ReadQueue` and `DirectFile` |
 | `io_uring.mojix` | Typed wrappers for system calls, descriptors and sockets |
 | `io_uring.linux_raw` | Linux constants, structures and raw system calls |
 
