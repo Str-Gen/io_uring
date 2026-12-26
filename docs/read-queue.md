@@ -20,23 +20,25 @@ writes to the buffer, so the loop drops the result when it arrives.
 
 ## Measurements
 
-Medians of five runs of [bench/read_queue.mojo](../bench/read_queue.mojo), Mojo
+Medians of five rounds of [bench/read_queue.mojo](../bench/read_queue.mojo), Mojo
 1.3.0. The 970 EVO holds encrypted btrfs and ran Linux 7.3. The 9100 PRO holds
 ext4 and ran Linux 6.18.
 
 **Random direct 4 KiB reads**, in thousands per second. The bare ring only submits
-and counts, so it's the most that this approach allows:
+and counts, so it's the most that this approach allows. The 9100 PRO's machine has
+fast and slow cores, so its numbers come from a thread pinned to a fast one:
 
-| Depth | 970 EVO: bare ring | `ReadQueue` | 9100 PRO: bare ring | `ReadQueue` |
-| --- | --- | --- | --- | --- |
-| 1 | 11 | 11 | 27 | 26 |
-| 32 | 192 | 189 | 608 | 622 |
-| 128 | 197 | 193 | 981 | 986 |
-| 256 | 194 | 192 | 1868 | 1706 |
-| 512 | 193 | 190 | 1919 | 1677 |
+| Depth | 970 EVO: bare ring | `ReadQueue` | 9100 PRO: bare ring | `ReadQueue` | `PositionedReader` |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 11 | 11 | 24 | 24 | 24 |
+| 32 | 192 | 189 | 829 | 819 | 798 |
+| 128 | 197 | 193 | 1818 | 1614 | 1781 |
+| 256 | 194 | 192 | 1921 | 1778 | 1836 |
+| 512 | 193 | 190 | 1852 | 1713 | 1853 |
 
-The default depth of 32 is enough for the 970 EVO. The 9100 PRO needs 256. The
-queue's own work costs about 65 ns per read.
+The default depth of 32 is enough for the 970 EVO. The 9100 PRO needs 128 or more.
+The queue's own work costs about 65 ns per read. The core matters as much as the
+depth: on a slow one, a bare ring reached at most 737 thousand.
 
 **Summing a 1 GiB file in 8 MiB windows**, in milliseconds. More passes mean more
 computation per window:

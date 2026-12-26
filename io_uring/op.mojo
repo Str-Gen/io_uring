@@ -13,6 +13,7 @@ from .mojix.io_uring import (
     SQE,
     SQE128,
     addr3_struct,
+    IoUringFsyncFlags,
     IoUringOp,
     IoUringSqeFlags,
     IoUringSendFlags,
@@ -213,6 +214,41 @@ struct Connect[type: SQE, origin: MutOrigin](Operation, RegisterPassable):
         # SAFETY: `origin` keeps the entry borrowed while `self` exists, and
         # the trait's methods don't let this pointer escape.
         return self.sqe.unsafe_origin_cast[MutUntrackedOrigin]()
+
+
+struct Fsync[type: SQE, origin: MutOrigin](Operation, RegisterPassable):
+    """Flush a file to disk, equivalent to `fsync(2)`.
+
+    The kernel doesn't order this after writes that are still in flight, so
+    submit it once they have completed. Don't retry a failed one: the kernel may
+    have dropped the data, and a second one can then succeed without it.
+
+    Requires Linux 5.1.
+    """
+
+    comptime T = Self.type
+
+    var sqe: Pointer[Sqe[Self.type], Self.origin]
+
+    @inline(.always)
+    def __init__[
+        Fd: IoUringFileDescriptor
+    ](out self, ref[Self.origin] sqe: Sqe[Self.type], fd: Fd):
+        _prep_rw(sqe, IoUringOp.FSYNC, fd, 0, 0)
+        self.sqe = Pointer(to=sqe)
+
+    @inline(.nodebug)
+    def _entry(self) -> MutPointer[Sqe[Self.T], MutUntrackedOrigin]:
+        # SAFETY: `origin` keeps the entry borrowed while `self` exists, and
+        # the trait's methods don't let this pointer escape.
+        return self.sqe.unsafe_origin_cast[MutUntrackedOrigin]()
+
+    @inline(.nodebug)
+    def fsync_flags(var self, flags: IoUringFsyncFlags) -> Self:
+        """Set flags. `DATASYNC` makes this equivalent to `fdatasync(2)`."""
+        _size_eq[type_of(flags), UInt32]()
+        self.sqe[].op_flags = flags.bits()
+        return self^
 
 
 struct Nop[type: SQE, origin: MutOrigin](Operation, RegisterPassable):

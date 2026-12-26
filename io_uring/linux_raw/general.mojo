@@ -7,10 +7,14 @@ comptime __NR_close = 3 if is_x86_64() else 57
 comptime __NR_mmap = 9 if is_x86_64() else 222
 comptime __NR_munmap = 11 if is_x86_64() else 215
 comptime __NR_pread64 = 17 if is_x86_64() else 67
+comptime __NR_pwrite64 = 18 if is_x86_64() else 68
 comptime __NR_madvise = 28 if is_x86_64() else 233
 comptime __NR_socket = 41 if is_x86_64() else 198
 comptime __NR_bind = 49 if is_x86_64() else 200
 comptime __NR_listen = 50 if is_x86_64() else 201
+comptime __NR_fcntl = 72 if is_x86_64() else 25
+comptime __NR_fsync = 74 if is_x86_64() else 82
+comptime __NR_fdatasync = 75 if is_x86_64() else 83
 comptime __NR_openat = 257 if is_x86_64() else 56
 comptime __NR_statx = 332 if is_x86_64() else 291
 comptime __NR_io_uring_setup = 425
@@ -40,6 +44,8 @@ comptime O_PATH = 2097152
 comptime __O_TMPFILE = 4194304
 comptime O_TMPFILE = __O_TMPFILE | O_DIRECTORY
 comptime O_NDELAY = 2048
+
+comptime F_GETFL = 3
 
 comptime AT_FDCWD = -100
 comptime AT_EMPTY_PATH = 4096

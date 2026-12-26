@@ -29,7 +29,7 @@ from io_uring import (
 )
 from io_uring.mojix.errno import Errno
 from io_uring.mojix.io_uring import IoUringOp
-from io_uring.read_queue import _enter_queue
+from io_uring.queue import _enter_queue
 
 comptime LENGTH = 16
 comptime COUNT = 100

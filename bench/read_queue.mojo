@@ -202,8 +202,8 @@ def queued(file: SharedFile, depth: Int) raises -> Float64:
             next += 1
 
 
-def batched(file: DirectFile) raises -> Float64:
-    var reader = PositionedReader()
+def batched(file: DirectFile, depth: Int) raises -> Float64:
+    var reader = PositionedReader(depth=depth)
     var ranges = List[FileRange]()
     for i in range(READS):
         ranges.append(FileRange(offset(i), BLOCK))
@@ -221,21 +221,19 @@ def median(var times: List[Float64]) -> Float64:
 def peak(path: String) raises:
     var direct = DirectFile(path)
     var shared = SharedFile(DirectFile(path))
-    var reader = List[Float64]()
-    for _ in range(ROUNDS):
-        reader.append(batched(direct))
-    var rate = Int(READS / median(reader^) / 1000)
-    print(t"peak, depth 32: PositionedReader {rate}k reads/s")
     for depth in [1, 32, 128, 256, 512]:
         var plain = List[Float64]()
         var queue = List[Float64]()
+        var reader = List[Float64]()
         for _ in range(ROUNDS):
+            reader.append(batched(direct, depth))
             plain.append(bare(direct, depth))
             queue.append(queued(shared, depth))
         print(
             t"peak, depth {depth}: bare ring"
             t" {Int(READS / median(plain^) / 1000)}k reads/s, ReadQueue"
-            t" {Int(READS / median(queue^) / 1000)}k"
+            t" {Int(READS / median(queue^) / 1000)}k, PositionedReader"
+            t" {Int(READS / median(reader^) / 1000)}k"
         )
 
 

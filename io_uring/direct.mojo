@@ -10,8 +10,10 @@ from .linux_raw.general import (
     AT_EMPTY_PATH,
     AT_FDCWD,
     O_CLOEXEC,
+    O_CREAT,
     O_DIRECT,
     O_RDONLY,
+    O_RDWR,
     STATX_DIOALIGN,
     statx,
 )
@@ -35,12 +37,13 @@ def _page_size() -> Int:
 
 
 struct DirectFile(Movable):
-    """A file opened for reading with O_DIRECT, which bypasses the page cache.
+    """A file opened with O_DIRECT, which bypasses the page cache.
 
     The kernel then requires aligned offsets, lengths and memory. A
     PositionedReader accepts any range of this file and aligns the requests it
     sends. Ranges that satisfy is_aligned are read straight into your memory,
-    others through a buffer in the reader.
+    others through a buffer in the reader. Writes must satisfy is_aligned,
+    because padding them would overwrite neighboring bytes.
 
     Some filesystems still use the page cache for some direct reads. btrfs does
     so for compressed files, for example.
@@ -50,11 +53,16 @@ struct DirectFile(Movable):
     var _memory: Int
     var _offset: Int
 
-    def __init__[Path: PathLike](out self, path: Path) raises:
-        """Open an existing file, or raise if it doesn't support O_DIRECT.
+    def __init__[
+        Path: PathLike
+    ](out self, path: Path, *, writable: Bool = False) raises:
+        """Open a file, or raise if it doesn't support O_DIRECT.
 
         Args:
             path: Path of the file.
+            writable: Open the file for reading and writing, and create it if
+                it doesn't exist. This never truncates it. If the filesystem
+                refuses O_DIRECT, a new empty file can stay behind.
         """
         var name = path.__fspath__()
         var terminated = List[UInt8](name.as_bytes())
@@ -62,8 +70,8 @@ struct DirectFile(Movable):
         var result = syscall[__NR_openat, Int](
             AT_FDCWD,
             terminated.unsafe_ptr(),
-            O_RDONLY | O_DIRECT | O_CLOEXEC,
-            0,
+            (O_RDWR | O_CREAT if writable else O_RDONLY) | O_DIRECT | O_CLOEXEC,
+            0o666,
         )
         if result == Int(Errno.EINVAL.id):
             raise Error(t"{name} doesn't support O_DIRECT")

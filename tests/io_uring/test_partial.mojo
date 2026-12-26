@@ -93,10 +93,10 @@ def read_all[
     var requests = List[FileRange]()
     for i in range(COUNT):
         requests.append(FileRange(i * LENGTH, LENGTH))
-    var batch = _Batch[DEPTH]()
+    var batch = _Batch(DEPTH)
     var fd = Fd.borrow(file)
     try:
-        batch.read[enter](ring, fd, Span(requests), packed)
+        batch.run[enter](ring, fd, Span(requests), packed)
     finally:
         # A read still running would complete within this time.
         if slow >= 0:
