@@ -1,4 +1,4 @@
-from .ctypes import c_ulong, c_longlong
+from .ctypes import c_uint, c_ulong, c_longlong, c_ulonglong, c_ushort
 from .utils import is_x86_64
 
 # x86-64 has its own system call numbers. aarch64 uses the generic table, which
@@ -11,6 +11,8 @@ comptime __NR_madvise = 28 if is_x86_64() else 233
 comptime __NR_socket = 41 if is_x86_64() else 198
 comptime __NR_bind = 49 if is_x86_64() else 200
 comptime __NR_listen = 50 if is_x86_64() else 201
+comptime __NR_openat = 257 if is_x86_64() else 56
+comptime __NR_statx = 332 if is_x86_64() else 291
 comptime __NR_io_uring_setup = 425
 comptime __NR_io_uring_enter = 426
 comptime __NR_io_uring_register = 427
@@ -38,6 +40,10 @@ comptime O_PATH = 2097152
 comptime __O_TMPFILE = 4194304
 comptime O_TMPFILE = __O_TMPFILE | O_DIRECTORY
 comptime O_NDELAY = 2048
+
+comptime AT_FDCWD = -100
+comptime AT_EMPTY_PATH = 4096
+comptime STATX_DIOALIGN = 8192
 
 comptime PROT_READ = 1
 comptime PROT_WRITE = 2
@@ -124,6 +130,55 @@ comptime RWF_APPEND = 16
 struct __kernel_timespec(TrivialRegisterPassable):
     var tv_sec: c_longlong
     var tv_nsec: c_longlong
+
+
+struct statx(Defaultable):
+    var stx_mask: c_uint
+    var stx_blksize: c_uint
+    var stx_attributes: c_ulonglong
+    var stx_nlink: c_uint
+    var stx_uid: c_uint
+    var stx_gid: c_uint
+    var stx_mode: c_ushort
+    var __spare0: c_ushort
+    var stx_ino: c_ulonglong
+    var stx_size: c_ulonglong
+    var stx_blocks: c_ulonglong
+    var stx_attributes_mask: c_ulonglong
+    # Four timestamps of 16 bytes.
+    var _times: Array[c_ulonglong, 8]
+    var stx_rdev_major: c_uint
+    var stx_rdev_minor: c_uint
+    var stx_dev_major: c_uint
+    var stx_dev_minor: c_uint
+    var stx_mnt_id: c_ulonglong
+    var stx_dio_mem_align: c_uint
+    var stx_dio_offset_align: c_uint
+    # Newer kernels define more fields here.
+    var __spare3: Array[c_ulonglong, 12]
+
+    def __init__(out self):
+        self.stx_mask = 0
+        self.stx_blksize = 0
+        self.stx_attributes = 0
+        self.stx_nlink = 0
+        self.stx_uid = 0
+        self.stx_gid = 0
+        self.stx_mode = 0
+        self.__spare0 = 0
+        self.stx_ino = 0
+        self.stx_size = 0
+        self.stx_blocks = 0
+        self.stx_attributes_mask = 0
+        self._times = Array[c_ulonglong, 8](fill=0)
+        self.stx_rdev_major = 0
+        self.stx_rdev_minor = 0
+        self.stx_dev_major = 0
+        self.stx_dev_minor = 0
+        self.stx_mnt_id = 0
+        self.stx_dio_mem_align = 0
+        self.stx_dio_offset_align = 0
+        self.__spare3 = Array[c_ulonglong, 12](fill=0)
 
 
 comptime sigset_t = c_ulong
