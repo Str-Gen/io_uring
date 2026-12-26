@@ -1,6 +1,7 @@
 """Synchronous exact reads on a borrowed file, independent of its cursor."""
 
 from std.io.file import FileHandle
+from std.os import abort
 
 from linux_raw.general import __NR_pread64
 from linux_raw.syscall import syscall
@@ -9,7 +10,6 @@ from mojix.errno import Errno
 from mojix.fd import Fd
 from mojix.io_uring import (
     NO_ENTER_ARG,
-    IoUringEnterFlags,
     _io_uring_enter_result,
 )
 from .cq import CqPtr
@@ -86,8 +86,6 @@ comptime _Address = MutPointer[c_void, MutUntrackedOrigin]
 struct _Slot(Copyable, Defaultable):
     """One piece of a range, and the result of its last read."""
 
-    var busy: Bool
-    """Whether the slot holds an unfinished piece. If not, ignore the rest."""
     var request: Int
     """Index of the range."""
     var done: Int
@@ -100,7 +98,6 @@ struct _Slot(Copyable, Defaultable):
     """Byte count or negated errno."""
 
     def __init__(out self):
-        self.busy = False
         self.request = 0
         self.done = 0
         self.end = 0
@@ -108,66 +105,53 @@ struct _Slot(Copyable, Defaultable):
         self.result = 0
 
     def precedes(self, other: Self) -> Bool:
-        """Compare positions in request order. Both slots must be busy."""
+        """Compare positions in request order."""
         if self.request != other.request:
             return self.request < other.request
         return self.done < other.done
 
 
-def _submit(ring: IoUring[], pending: UInt32) -> Int64:
-    return _io_uring_enter_result(
-        ring.fd, pending, 0, IoUringEnterFlags(), NO_ENTER_ARG
-    )
+struct _Pieces(Defaultable):
+    """Splits ranges into pieces of at most _CHUNK bytes, in request order."""
+
+    var request: Int
+    """Index of the range that holds the next piece."""
+    var start: Int
+    """Position within that range where the next piece starts."""
+    var before: Int
+    """Summed length of the ranges before that one."""
+
+    def __init__(out self):
+        self.request = 0
+        self.start = 0
+        self.before = 0
+
+    def take[
+        Dest: def(Int, Int) -> _Address
+    ](
+        mut self, mut slot: _Slot, requests: Span[FileRange, _], dest: Dest
+    ) -> Bool:
+        """Put the next piece in the slot, or return False if none is left."""
+        while (
+            self.request < len(requests)
+            and self.start == requests[self.request].length
+        ):
+            self.before += self.start
+            self.start = 0
+            self.request += 1
+        guard self.request < len(requests) else:
+            return False
+        slot.request = self.request
+        slot.dest = dest(self.request, self.before)
+        slot.done = self.start
+        self.start += min(_CHUNK, requests[self.request].length - self.start)
+        slot.end = self.start
+        return True
 
 
-def _complete_round[
-    submit: def(IoUring[], UInt32) thin -> Int64 = _submit
-](mut ring: IoUring[], queued: Int, slots: MutSpan[_Slot, _]) raises:
-    """Submit the queued entries and wait for all of them.
-
-    Each entry's user_data is the index of the slot that takes its result.
-    """
-    # This ring has one submitter and no SQPOLL. After enter returns the
-    # kernel head is authoritative, including after a partial submission.
-    var pending = ring._sq.flush()
-    var wait_error: Int64 = 0
-    while pending:
-        var requested = pending
-        var rc = submit(ring, requested)
-        pending = ring._sq.flush()
-        if rc == 0 and pending == requested:
-            # No SQPOLL worker can advance this queue independently. Avoid
-            # retrying the same suffix forever on a zero-progress return.
-            rc = Int64(Errno.EIO.id)
-        if rc < 0 and rc != Int64(Errno.EINTR.id):
-            # Only this thread can consume the published SQEs. Retract the
-            # unconsumed suffix and record the error for each of its requests.
-            for slot in range(Int(pending)):
-                var index = (
-                    ring._sq.sqe_head + UInt32(slot)
-                ) & ring._sq.ring_mask
-                var id = ring._sq.sqes[unsafe_offset=index].user_data
-                slots[Int(id)].result = Int(rc)
-            ring._sq.sqe_tail = ring._sq.sqe_head
-            ring._sq.sync_tail()
-            break
-
-    var outstanding = queued - Int(pending)
-    while outstanding:
-        ring._cq.sync_tail()
-        if not ring._cq:
-            var rc = _io_uring_enter_result(
-                ring.fd, 0, 1, .GETEVENTS, NO_ENTER_ARG
-            )
-            if rc < 0 and rc != Int64(Errno.EINTR.id) and not wait_error:
-                wait_error = rc
-            continue
-        for cqe in CqPtr(ring._cq):
-            slots[Int(cqe.user_data)].result = Int(cqe.res)
-            outstanding -= 1
-
-    if wait_error:
-        raise Error(t"io_uring completion wait: errno {-wait_error}")
+def _enter(ring: IoUring[], pending: UInt32) -> Int64:
+    """Submit the pending entries and wait until a completion is available."""
+    return _io_uring_enter_result(ring.fd, pending, 1, .GETEVENTS, NO_ENTER_ARG)
 
 
 def _pread_many(
@@ -181,22 +165,31 @@ def _pread_many(
 
 
 struct _Batch[depth: Int](Movable):
-    """Reusable queue slots. No destination survives a call.
+    """Reusable queue slots. No destination is used after a call.
 
     Each slot reads one piece of at most _CHUNK bytes. A long range spreads
-    over many slots, and a finished slot takes the next piece in request order.
+    over many slots. A slot takes the next piece in request order as soon as
+    its own finishes, without waiting for the others.
 
     Parameters:
         depth: The number of slots, at most the ring's submission entries.
     """
 
     var _slots: Array[_Slot, Self.depth]
+    var _failed: Optional[_Slot]
+    """The first failure in request order."""
+    var _wait_error: Int64
+    """Negated errno of the first failed wait, or zero."""
 
     def __init__(out self):
         self._slots = Array[_Slot, Self.depth](fill=_Slot())
+        self._failed = None
+        self._wait_error = 0
 
     def read[
-        Dest: def(Int, Int) -> _Address
+        Dest: def(Int, Int) -> _Address,
+        //,
+        enter: def(IoUring[], UInt32) thin -> Int64 = _enter,
     ](
         mut self,
         mut ring: IoUring[],
@@ -209,84 +202,139 @@ struct _Batch[depth: Int](Movable):
         dest maps a range's index, and the summed length of the ranges before
         it, to storage that holds the whole range and outlives this call.
         """
-        # A call that raised can leave slots busy.
-        for ref slot in self._slots:
-            slot.busy = False
-        var next = 0
-        var start = 0
-        var before = 0
-        while True:
-            var sq = ring.sq()
-            var queued = 0
-            for i in range(Self.depth):
-                ref slot = self._slots[i]
-                if not slot.busy:
-                    while (
-                        next < len(requests) and start == requests[next].length
-                    ):
-                        before += start
-                        start = 0
-                        next += 1
-                    if next == len(requests):
-                        continue
-                    slot.busy = True
-                    slot.request = next
-                    slot.dest = dest(next, before)
-                    slot.done = start
-                    start += min(_CHUNK, requests[next].length - start)
-                    slot.end = start
-                var offset = requests[slot.request].offset + slot.done
-                # SAFETY: pieces are disjoint and lie within storage that dest
-                # keeps alive. A failed round drains all submitted reads.
-                _ = (
-                    Read(
-                        sq.__next__(),
-                        fd,
-                        slot.dest.unsafe_offset(slot.done),
-                        UInt(slot.end - slot.done),
-                    )
-                    .offset(UInt64(offset))
-                    .user_data(UInt64(i))
-                )
-                queued += 1
-            guard queued else:
-                return
-            _complete_round(ring, queued, Span(self._slots))
-            self._settle(requests)
+        self._run[enter](ring, fd, requests, dest)
+        if self._wait_error:
+            raise Error(t"io_uring completion wait: errno {-self._wait_error}")
+        if case .some(ref slot) = self._failed:
+            _advance(requests[slot.request], slot.result, slot.done)
 
-    def _settle(mut self, requests: Span[FileRange, _]) raises:
-        """Record progress and free finished slots. Raise the first failure."""
-        var failed: Optional[Int] = None
-        for i in range(Self.depth):
-            ref slot = self._slots[i]
-            guard slot.busy else:
-                continue
-            match slot.result:
-                case count if count > 0:
-                    _advance(requests[slot.request], count, slot.done)
-                    slot.busy = slot.done < slot.end
-                case == _INTERRUPTED:
-                    pass
-                case _:
-                    guard case .some(first) = failed else:
-                        failed = i
-                        continue
-                    if slot.precedes(self._slots[first]):
-                        failed = i
-        guard case .some(first) = failed else:
-            return
-        ref slot = self._slots[first]
-        if slot.result == 0:
-            # An earlier piece of this range is still short, so the file ends
-            # there or later. Read on until it reports where.
-            for other in self._slots:
-                if (
-                    other.busy
-                    and other.request == slot.request
-                    and other.precedes(slot)
+    def _run[
+        Dest: def(Int, Int) -> _Address,
+        //,
+        enter: def(IoUring[], UInt32) thin -> Int64,
+    ](
+        mut self,
+        mut ring: IoUring[],
+        fd: Fd[_],
+        requests: Span[FileRange, _],
+        dest: Dest,
+    ):
+        """Read until every piece is done, or record why not.
+
+        This must not raise, because the kernel writes to the destinations
+        until the last submitted read completes.
+        """
+        self._failed = None
+        self._wait_error = 0
+        var pieces = _Pieces()
+        # Slots whose read is queued or submitted.
+        var active = 0
+        while active < Self.depth and pieces.take(
+            self._slots[active], requests, dest
+        ):
+            self._queue(ring, fd, requests, active)
+            active += 1
+
+        while active:
+            var pending = ring._sq.flush()
+            ring._cq.sync_tail()
+            if pending or not ring._cq:
+                active -= self._enter_once[enter](ring, pending)
+                ring._cq.sync_tail()
+            for cqe in CqPtr(ring._cq):
+                var i = Int(cqe.user_data)
+                self._slots[i].result = Int(cqe.res)
+                if self._settle(i, requests) or (
+                    not self._failed
+                    and not self._wait_error
+                    and pieces.take(self._slots[i], requests, dest)
                 ):
-                    return
-        _advance(requests[slot.request], slot.result, slot.done)
+                    self._queue(ring, fd, requests, i)
+                else:
+                    active -= 1
+
+    def _queue(
+        self,
+        mut ring: IoUring[],
+        fd: Fd[_],
+        requests: Span[FileRange, _],
+        i: Int,
+    ):
+        """Queue a read of what remains of slot i's piece."""
+        ref slot = self._slots[i]
+        var sq = ring.sq()
+        try:
+            # SAFETY: pieces are disjoint and lie within storage that dest
+            # keeps alive. _run returns only once every read has completed.
+            _ = (
+                Read(
+                    sq.__next__(),
+                    fd,
+                    slot.dest.unsafe_offset(slot.done),
+                    UInt(slot.end - slot.done),
+                )
+                .offset(UInt64(requests[slot.request].offset + slot.done))
+                .user_data(UInt64(i))
+            )
+        except:
+            # Each slot has at most one entry, and the queue has room for all.
+            abort("io_uring submission queue is full")
+
+    def _enter_once[
+        enter: def(IoUring[], UInt32) thin -> Int64
+    ](mut self, mut ring: IoUring[], pending: UInt32) -> Int:
+        """Submit and wait once. Return how many slots failed to submit."""
+        # This ring has one submitter and no SQPOLL. After enter returns the
+        # kernel head is authoritative, including after a partial submission.
+        var rc = enter(ring, pending)
+        var left = ring._sq.flush()
+        if rc == 0 and pending and left == pending:
+            # No SQPOLL worker can advance this queue independently. Avoid
+            # retrying the same entries forever on a zero-progress return.
+            rc = Int64(Errno.EIO.id)
+        guard rc < 0 and rc != Int64(Errno.EINTR.id) else:
+            return 0
+        guard left else:
+            if not self._wait_error:
+                self._wait_error = rc
+            return 0
+        # Only this thread can consume the published SQEs. Retract the
+        # unconsumed ones and record the error for each of their slots.
+        for entry in range(left):
+            var index = (ring._sq.sqe_head + entry) & ring._sq.ring_mask
+            var i = Int(ring._sq.sqes[unsafe_offset=index].user_data)
+            self._slots[i].result = Int(rc)
+            self._fail(i)
+        ring._sq.sqe_tail = ring._sq.sqe_head
+        ring._sq.sync_tail()
+        return Int(left)
+
+    def _settle(mut self, i: Int, requests: Span[FileRange, _]) -> Bool:
+        """Record slot i's result. Return whether to read on in its piece."""
+        ref slot = self._slots[i]
+        var length = requests[slot.request].length
+        match slot.result:
+            case count if 0 < count <= length - slot.done:
+                slot.done += count
+            case == _INTERRUPTED:
+                pass
+            case _:
+                self._fail(i)
+                return False
+        guard slot.done < slot.end and not self._wait_error else:
+            return False
+        # After a failure, only an earlier piece can change what is raised.
+        # It may also be short because the file ends there.
+        guard case .some(ref failed) = self._failed else:
+            return True
+        return slot.precedes(failed)
+
+    def _fail(mut self, i: Int):
+        """Keep slot i's failure if it is the first in request order."""
+        if case .some(ref failed) = self._failed:
+            guard self._slots[i].precedes(failed) else:
+                return
+        self._failed = self._slots[i].copy()
 
 
 struct PositionedReader(Movable):

@@ -178,7 +178,7 @@ def check_large_ranges(mut reader: PositionedReader, path: String) raises:
     assert_equal(flat[0], 29)
     assert_equal(flat[n + 1], 29)
 
-    # Pieces past the end fail in the same round as the short one. The error
+    # Pieces past the end can fail before the short one. The error
     # must still give the position where the file ends.
     var expected = String(t"unexpected EOF after {size - 7} bytes")
     with assert_raises(contains=expected):
