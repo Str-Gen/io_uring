@@ -23,6 +23,9 @@ from .qp import IoUring
 # Bounds both SQ occupancy and the byte count passed to each kernel operation.
 comptime _DEPTH = 32
 comptime _CHUNK = 1024 * 1024
+# A 970 EVO reads larger pieces at scattered offsets much more slowly, at queue
+# depths from 8 to 32. For buffered reads the best size varied between drives.
+comptime _DIRECT_CHUNK = 512 * 1024
 
 
 comptime _INTERRUPTED = Int(Errno.EINTR.id)
@@ -140,7 +143,7 @@ struct _Alignment[direct: Bool](TrivialRegisterPassable):
         # Read a small range at once, even if only its end is misaligned.
         if fits and (stop == self.floor(stop) or stop - start > _BOUNCE):
             slot.bounced = False
-            stop = min(start + _CHUNK, self.floor(stop))
+            stop = min(start + _DIRECT_CHUNK, self.floor(stop))
         else:
             slot.bounced = True
             var block = self.floor(start)

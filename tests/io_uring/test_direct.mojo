@@ -32,6 +32,8 @@ comptime CHUNK = 1024 * 1024
 comptime SIZE = 2 * CHUNK + 12345
 comptime MARK = UInt8(29)
 comptime DEPTH = 8
+# The best size, or level with it, on each of the drives measured.
+comptime LARGEST_READ = 512 * 1024
 
 
 def byte(i: Int) -> UInt8:
@@ -148,7 +150,7 @@ def check_batches(mut reader: PositionedReader, file: DirectFile) raises:
 def strict[
     offset: Int, memory: Int, limit: Int
 ](ring: IoUring[], pending: UInt32) -> Int64:
-    """Refuse misaligned reads, and cut the others to `limit` bytes."""
+    """Refuse misaligned or oversized reads, and cut others to `limit` bytes."""
     for entry in range(pending):
         var index = (ring._sq.sqe_head + entry) & ring._sq.ring_mask
         ref sqe = ring._sq.sqes[unsafe_offset=index]
@@ -157,6 +159,7 @@ def strict[
         if (
             Int(sqe.off_or_addr2_or_cmd_op) % offset
             or (length % offset and length != limit)
+            or length > LARGEST_READ
             or Int(sqe.addr_or_splice_off_in_or_msgring_cmd) % memory
         ):
             return Int64(Errno.EINVAL.id)

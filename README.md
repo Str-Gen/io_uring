@@ -111,10 +111,10 @@ the reader is created. A read that fails later always raises.
 
 ### How reads are split
 
-The reader splits ranges into pieces of at most 1 MiB and keeps up to 32 in
-flight, taking the next pieces as others finish. One large range is therefore
-read in parallel, and there's no need to split it yourself. `pread64` reads one
-piece at a time.
+The reader splits ranges into pieces of at most 1 MiB, or 512 KiB for a
+`DirectFile`, and keeps up to 32 in flight, taking the next pieces as others
+finish. One large range is therefore read in parallel, and there's no need to
+split it yourself. `pread64` reads one piece at a time.
 
 ### Bypass the page cache
 
@@ -136,12 +136,12 @@ on your own drive, since the gain ranges from none to almost 4x:
 
 | Cold random reads, MiB/s | 4 KiB | 64 KiB | 1 MiB |
 | --- | --- | --- | --- |
-| NVMe 970 EVO, encrypted btrfs: buffered | 596 | 2128 | 1788 |
-| direct | 719 | 2297 | 1911 |
-| SATA 870 EVO, encrypted btrfs: buffered | 253 | 492 | 536 |
-| direct | 252 | 496 | 540 |
-| NVMe 9100 PRO, ext4: buffered | 1131 | 2398 | 3299 |
-| direct | 1882 | 8629 | 8984 |
+| NVMe 970 EVO, encrypted btrfs: buffered | 597 | 2036 | 1761 |
+| direct | 742 | 1911 | 3349 |
+| SATA 870 EVO, encrypted btrfs: buffered | 253 | 493 | 536 |
+| direct | 253 | 497 | 539 |
+| NVMe 9100 PRO, ext4: buffered | 984 | 2358 | 3364 |
+| direct | 1757 | 8543 | 8919 |
 
 These are medians of five batches from [bench/direct.mojo](bench/direct.mojo).
 Buffered reads of cached data reached 5200 to 8800 MiB/s, which only the ext4
